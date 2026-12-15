@@ -124,9 +124,14 @@ def test_websocket_connection_and_messages():
             assert msg.get("type") == "state"
             assert "routers" in msg.get("data", {})
 
-            # 2. Ping / Pong
+            # 2. Ping / Pong (skip any interleaved async state broadcasts)
             ws.send_json({"type": "ping"})
-            reply = ws.receive_json()
+            reply = None
+            for _ in range(10):
+                pkt = ws.receive_json()
+                if pkt.get("type") == "pong":
+                    reply = pkt
+                    break
             assert reply == {"type": "pong"}
 
             # 3. Refresh request returns state
@@ -190,3 +195,45 @@ async def test_stop_network_safe_execution():
     """Verify stop_network safely stops network via threadpool without raising."""
     await stop_network()
     assert server._net is None
+
+
+def test_external_udp_routers_observed_over_default_startup():
+    """When external UDP routers run on 10001+, web UI must observe them instead of internal _net."""
+    from dv_routing.launcher import launch_network
+
+    tri_topo = str(Path(__file__).resolve().parent.parent / "topologies" / "triangle.txt")
+    controller = launch_network(
+        topology_file=tri_topo,
+        interval=0.15,
+        mitigation="split-horizon",
+        base_port=10001,
+        mode="thread",
+    )
+    orig_net = server._net
+    orig_manual = getattr(server, "_manual_sim_mode", False)
+    try:
+        server._net = None
+        server._manual_sim_mode = False
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            if len(controller.query_all_tables(timeout=0.3)) == 3:
+                break
+            time.sleep(0.05)
+
+        with TestClient(app) as client:
+            res = client.get("/api/state")
+            assert res.status_code == 200
+            data = res.json()
+            assert sorted(data["routers"].keys()) == ["X", "Y", "Z"]
+            assert len(data["links"]) == 3
+
+            # Verify /api/fail also acts on external UDP routers
+            fail_res = client.post("/api/fail", json={"a": "X", "b": "Z"})
+            assert fail_res.status_code == 200
+            state_after = client.get("/api/state").json()
+            assert "X-Z" in state_after["down_links"]
+    finally:
+        controller.stop()
+        server._net = orig_net
+        server._manual_sim_mode = orig_manual
+

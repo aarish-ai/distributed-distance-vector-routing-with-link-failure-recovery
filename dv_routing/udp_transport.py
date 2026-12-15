@@ -38,7 +38,10 @@ class UDPTransport:
                 return
 
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            else:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 
             # Suppress WSAECONNRESET on Windows when remote port is unreachable
             if hasattr(socket, "SIO_UDP_CONNRESET"):
@@ -100,7 +103,12 @@ class UDPTransport:
         sock = self._sock
         if sock is None or not self._running:
             raise RuntimeError("Cannot send_json: UDPTransport is not running")
-        sock.sendto(data, (dest_host, dest_port))
+        try:
+            sock.sendto(data, (dest_host, dest_port))
+        except OSError:
+            if not self._running:
+                return
+            raise
 
     def close(self) -> None:
         """Stops the listener loop, closes the socket, and joins the listener thread."""

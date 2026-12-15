@@ -138,6 +138,7 @@ def test_section8_command2_observer_web_interface(default_mesh_network: NetworkL
         assert res.status_code == 200
         data = res.json()
 
+        assert server._net is None, "Web observer must observe external UDP processes, not spawn internal _net"
         assert data.get("running") is True
         assert "routers" in data
         assert "links" in data

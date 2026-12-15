@@ -26,6 +26,10 @@ def _run_router_process(
     interval: float = 2.0,
     split_horizon: bool = False,
     poison_reverse: bool = False,
+    triggered_updates: bool = True,
+    min_triggered_interval: float = 0.0,
+    packet_loss_prob: float = 0.0,
+    packet_delay_ms: float = 0.0,
 ) -> None:
     """Entry point for a spawned router process daemon."""
     rp = RouterProcess(
@@ -37,6 +41,10 @@ def _run_router_process(
         interval=interval,
         split_horizon=split_horizon,
         poison_reverse=poison_reverse,
+        triggered_updates=triggered_updates,
+        min_triggered_interval=min_triggered_interval,
+        packet_loss_prob=packet_loss_prob,
+        packet_delay_ms=packet_delay_ms,
     )
     rp.start()
     try:
@@ -60,6 +68,10 @@ class NetworkLauncherController:
         base_port: int = 10001,
         mode: str = "process",
         host: str = "127.0.0.1",
+        triggered_updates: bool = True,
+        min_triggered_interval: float = 0.0,
+        packet_loss_prob: float = 0.0,
+        packet_delay_ms: float = 0.0,
     ) -> None:
         self.topology = topology
         self.interval = float(interval)
@@ -68,6 +80,10 @@ class NetworkLauncherController:
         self.base_port = int(base_port)
         self.mode = mode
         self.host = host
+        self.triggered_updates = bool(triggered_updates)
+        self.min_triggered_interval = float(min_triggered_interval)
+        self.packet_loss_prob = float(packet_loss_prob)
+        self.packet_delay_ms = float(packet_delay_ms)
 
         # Assign ports deterministically: sorted router names -> base_port + i
         sorted_routers = sorted(self.topology.routers)
@@ -78,6 +94,7 @@ class NetworkLauncherController:
         self._processes: List[multiprocessing.Process] = []
         self._daemons: List[RouterProcess] = []
         self._running: bool = False
+        self._pkt_seq: int = 0
         self._lock = threading.Lock()
 
     def start(self) -> None:
@@ -105,6 +122,10 @@ class NetworkLauncherController:
                             self.interval,
                             self.split_horizon,
                             self.poison_reverse,
+                            self.triggered_updates,
+                            self.min_triggered_interval,
+                            self.packet_loss_prob,
+                            self.packet_delay_ms,
                         ),
                         name=f"RouterProcess-{r}",
                         daemon=True,
@@ -125,6 +146,10 @@ class NetworkLauncherController:
                         interval=self.interval,
                         split_horizon=self.split_horizon,
                         poison_reverse=self.poison_reverse,
+                        triggered_updates=self.triggered_updates,
+                        min_triggered_interval=self.min_triggered_interval,
+                        packet_loss_prob=self.packet_loss_prob,
+                        packet_delay_ms=self.packet_delay_ms,
                     )
                     self._daemons.append(rp)
                     rp.start()
@@ -256,6 +281,49 @@ class NetworkLauncherController:
             sock.close()
         return results
 
+    def query_control_stats(self, timeout: float = 1.0) -> dict:
+        """Queries UDP ADVERT packet and byte counters across all routers."""
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        if hasattr(socket, "SIO_UDP_CONNRESET"):
+            try:
+                sock.ioctl(socket.SIO_UDP_CONNRESET, False)
+            except Exception:
+                pass
+        req = json.dumps({"type": MSG_TYPE_CONTROL, "action": "QUERY_TABLE"}).encode("utf-8")
+        per_router: Dict[str, Dict[str, int]] = {}
+        target_routers = set(self.router_ports.keys())
+        try:
+            for port in self.router_ports.values():
+                try:
+                    sock.sendto(req, (self.host, port))
+                except Exception:
+                    pass
+            deadline = time.time() + timeout
+            while len(per_router) < len(target_routers) and time.time() < deadline:
+                sock.settimeout(max(0.01, deadline - time.time()))
+                try:
+                    data, _ = sock.recvfrom(65535)
+                except (socket.timeout, TimeoutError, ConnectionResetError, ConnectionRefusedError, OSError):
+                    break
+                try:
+                    msg = json.loads(data.decode("utf-8"))
+                except Exception:
+                    continue
+                if msg.get("type") == "TABLE_RESPONSE":
+                    r_name = msg.get("router")
+                    if r_name in target_routers:
+                        per_router[r_name] = {
+                            "packets": int(msg.get("advert_count", 0)),
+                            "bytes": int(msg.get("advert_bytes", 0)),
+                        }
+        finally:
+            sock.close()
+        return {
+            "total_packets": sum(v["packets"] for v in per_router.values()),
+            "total_bytes": sum(v["bytes"] for v in per_router.values()),
+            "per_router": per_router,
+        }
+
     def query_data(self, router: str, timeout: float = 1.0) -> Optional[dict]:
         """Queries received data packets and forwarding history from router."""
         if router not in self.router_ports:
@@ -330,14 +398,17 @@ class NetworkLauncherController:
                 {"type": MSG_TYPE_CONTROL, "action": "SET_COST", "neighbor": a, "target": a, "endpoint": a, "cost": int(cost)},
             )
 
-    def send_data(self, src: str, dst: str, payload: str, hop_limit: int = 16) -> None:
-        """Injects application DATA packet at src router."""
+    def send_data(self, src: str, dst: str, payload: str, hop_limit: int = 16) -> str:
+        """Injects application DATA packet at src router and returns its packet_id."""
         if src not in self.router_ports:
             raise ValueError(f"Unknown source router: {src}")
+        with self._lock:
+            self._pkt_seq += 1
+            pkt_id = f"pkt-{src}-{self._pkt_seq}"
         pkt_dict = {
             "src": src,
             "dst": dst,
-            "packet_id": f"pkt-{src}-{int(time.time()*1000)}",
+            "packet_id": pkt_id,
             "hop_limit": hop_limit,
             "payload": payload,
             "hops": [],
@@ -349,6 +420,7 @@ class NetworkLauncherController:
             **pkt_dict,
         }
         self._send_udp(self.router_ports[src], msg)
+        return pkt_id
 
 
 def launch_network(
@@ -358,6 +430,10 @@ def launch_network(
     base_port: int = 10001,
     mode: str = "process",
     host: str = "127.0.0.1",
+    triggered_updates: bool = True,
+    min_triggered_interval: float = 0.0,
+    packet_loss_prob: float = 0.0,
+    packet_delay_ms: float = 0.0,
 ) -> NetworkLauncherController:
     """Convenience factory: parses topology, configures mitigation, and launches network."""
     if isinstance(topology_file, Topology):
@@ -378,6 +454,10 @@ def launch_network(
         base_port=base_port,
         mode=mode,
         host=host,
+        triggered_updates=triggered_updates,
+        min_triggered_interval=min_triggered_interval,
+        packet_loss_prob=packet_loss_prob,
+        packet_delay_ms=packet_delay_ms,
     )
     controller.start()
     return controller
@@ -396,6 +476,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--base-port", type=int, default=10001, help="Base UDP port for router assignments")
     parser.add_argument("--mode", choices=["process", "thread"], default="process", help="Launch mode")
     parser.add_argument("--host", default="127.0.0.1", help="Host address to bind")
+    parser.add_argument("--no-triggered-updates", action="store_true", help="Disable triggered updates")
+    parser.add_argument("--min-triggered-interval", type=float, default=0.0, help="Rate limit (s) for triggered updates")
+    parser.add_argument("--packet-loss", type=float, default=0.0, help="Synthetic incoming packet loss probability (0.0-1.0)")
+    parser.add_argument("--packet-delay-ms", type=float, default=0.0, help="Synthetic incoming packet delay in ms")
     return parser.parse_args()
 
 
@@ -410,6 +494,10 @@ def main() -> None:
         base_port=args.base_port,
         mode=args.mode,
         host=args.host,
+        triggered_updates=not args.no_triggered_updates,
+        min_triggered_interval=args.min_triggered_interval,
+        packet_loss_prob=args.packet_loss,
+        packet_delay_ms=args.packet_delay_ms,
     )
 
     print(f"Launched {len(controller.router_ports)} routers from {args.topology} (mitigation={args.mitigation}):")

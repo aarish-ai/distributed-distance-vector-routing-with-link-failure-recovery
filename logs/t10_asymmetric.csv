@@ -1,0 +1,16 @@
+trial,mitigation,convergence_time_sec,message_count,final_cost_a_to_c,loop_stopped
+1,none,0.2212,95,6,True
+1,split-horizon,0.2024,87,6,True
+1,poison-reverse,0.2024,89,6,True
+2,none,0.222,96,6,True
+2,split-horizon,0.2017,87,6,True
+2,poison-reverse,0.2021,87,6,True
+3,none,0.2226,94,6,True
+3,split-horizon,0.2025,89,6,True
+3,poison-reverse,0.2023,89,6,True
+4,none,0.3728,125,6,True
+4,split-horizon,0.2026,89,6,True
+4,poison-reverse,0.2016,89,6,True
+5,none,0.2225,96,6,True
+5,split-horizon,0.2016,89,6,True
+5,poison-reverse,0.2019,87,6,True

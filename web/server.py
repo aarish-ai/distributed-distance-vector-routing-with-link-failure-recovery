@@ -42,6 +42,10 @@ SAMPLE_TOPOLOGIES = {
         "label": "Small triangle",
         "path": TOPOLOGIES_DIR / "triangle.txt",
     },
+    "asymmetric": {
+        "label": "Asymmetric multi-link (A–B–C–D)",
+        "path": TOPOLOGIES_DIR / "asymmetric.txt",
+    },
 }
 
 app = FastAPI(title="DV Routing Visualizer")
@@ -56,6 +60,7 @@ _controller: Optional[NetworkLauncherController] = None
 _net_lock = asyncio.Lock()
 _ws_clients: set[WebSocket] = set()
 _current_topo_key = "default"
+_manual_sim_mode = False
 
 
 def set_main_loop(loop: Optional[asyncio.AbstractEventLoop]) -> None:
@@ -111,7 +116,9 @@ def query_router_tables_udp(
             data, _ = sock.recvfrom(65535)
         except (socket.timeout, TimeoutError):
             break
-        except (ConnectionResetError, ConnectionRefusedError, OSError):
+        except (ConnectionResetError, ConnectionRefusedError):
+            continue
+        except OSError:
             break
         try:
             msg = json.loads(data.decode("utf-8"))
@@ -130,8 +137,8 @@ def discover_external_udp_routers(
     host: str = "127.0.0.1",
     base_port: int = 10001,
     count: int = 6,
-    timeout: float = 0.2,
-) -> Tuple[Dict[str, dict], Dict[str, list[str]]]:
+    timeout: float = 0.35,
+) -> Tuple[Dict[str, dict], Dict[str, list[str]], Dict[str, int]]:
     """Probes default UDP ports (10001..10006) for active router processes."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     if hasattr(socket, "SIO_UDP_CONNRESET"):
@@ -147,15 +154,18 @@ def discover_external_udp_routers(
             pass
     tables: Dict[str, dict] = {}
     dropped_links_map: Dict[str, list[str]] = {}
+    ports_map: Dict[str, int] = {}
     deadline = time.time() + timeout
     while time.time() < deadline:
         rem = max(0.01, deadline - time.time())
         sock.settimeout(rem)
         try:
-            data, _ = sock.recvfrom(65535)
+            data, addr = sock.recvfrom(65535)
         except (socket.timeout, TimeoutError):
             break
-        except (ConnectionResetError, ConnectionRefusedError, OSError):
+        except (ConnectionResetError, ConnectionRefusedError):
+            continue
+        except OSError:
             break
         try:
             msg = json.loads(data.decode("utf-8"))
@@ -166,8 +176,36 @@ def discover_external_udp_routers(
             if r_name:
                 tables[r_name] = msg.get("table", {})
                 dropped_links_map[r_name] = msg.get("dropped_links", [])
+                ports_map[r_name] = addr[1]
     sock.close()
-    return tables, dropped_links_map
+    sorted_tables = {r: tables[r] for r in sorted(tables)}
+    return sorted_tables, dropped_links_map, ports_map
+
+
+def _infer_topology_links(router_names: set[str]) -> Optional[dict]:
+    """Matches discovered router names against known sample topologies for link metadata."""
+    for entry in SAMPLE_TOPOLOGIES.values():
+        try:
+            topo = load_topology(entry["path"])
+            if set(topo.routers) == router_names:
+                return topo.links
+        except Exception:
+            continue
+    return None
+
+
+def _send_udp_control(host: str, port: int, payload: dict) -> None:
+    """Sends a one-way UDP CONTROL datagram to a router port."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    if hasattr(socket, "SIO_UDP_CONNRESET"):
+        try:
+            sock.ioctl(socket.SIO_UDP_CONNRESET, False)
+        except Exception:
+            pass
+    try:
+        sock.sendto(json.dumps(payload).encode("utf-8"), (host, port))
+    finally:
+        sock.close()
 
 
 def assemble_udp_state(
@@ -226,26 +264,20 @@ def get_state() -> dict:
             timeout=0.4,
         )
         return assemble_udp_state(
-            tables=tables,
+            tables={r: tables[r] for r in sorted(tables)},
             dropped_links_map=dropped,
             topology_links=_controller.topology.links if hasattr(_controller, "topology") else None,
             split_horizon=getattr(_controller, "split_horizon", False),
             poison_reverse=getattr(_controller, "poison_reverse", False),
             running=True,
         )
-    if _net is not None and _net.is_running():
+    if _manual_sim_mode and _net is not None and _net.is_running():
         return _net.snapshot()
 
     # Check external UDP router processes on default ports
-    tables, dropped = discover_external_udp_routers()
+    tables, dropped, _ = discover_external_udp_routers()
     if tables:
-        topo_links = None
-        if _current_topo_key in SAMPLE_TOPOLOGIES:
-            try:
-                topo = load_topology(SAMPLE_TOPOLOGIES[_current_topo_key]["path"])
-                topo_links = topo.links
-            except Exception:
-                pass
+        topo_links = _infer_topology_links(set(tables.keys()))
         return assemble_udp_state(
             tables=tables,
             dropped_links_map=dropped,
@@ -261,7 +293,7 @@ def get_state() -> dict:
 
 async def broadcast_state() -> None:
     try:
-        state = get_state()
+        state = await asyncio.to_thread(get_state)
     except RuntimeError:
         return
     payload = json.dumps({"type": "state", "data": state})
@@ -327,9 +359,12 @@ async def start_network(topo_key: str = "default", custom_path: Optional[str] = 
 
 @app.on_event("startup")
 async def _startup() -> None:
-    global _main_loop
+    global _main_loop, _manual_sim_mode
     _main_loop = asyncio.get_running_loop()
-    await start_network("default")
+    _manual_sim_mode = False
+    ext_tables, _, _ = await asyncio.to_thread(discover_external_udp_routers)
+    if not ext_tables:
+        await start_network("default")
 
 
 @app.on_event("shutdown")
@@ -369,13 +404,21 @@ async def api_topologies() -> JSONResponse:
 
 @app.post("/api/load")
 async def api_load(body: dict) -> JSONResponse:
+    global _manual_sim_mode
     key = body.get("topology", "default")
     custom = body.get("path")
     try:
+        _manual_sim_mode = True
         result = await start_network(key, custom)
         return JSONResponse(result)
     except Exception as exc:  # noqa: BLE001
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+
+def _send_external_link_control(action: str, a: str, b: str, ports: Dict[str, int]) -> None:
+    """Sends DROP_LINK or RESTORE_LINK to both external UDP router endpoints."""
+    _send_udp_control("127.0.0.1", ports[a], {"type": "CONTROL", "action": action, "neighbor": b, "target": b, "endpoint": b})
+    _send_udp_control("127.0.0.1", ports[b], {"type": "CONTROL", "action": action, "neighbor": a, "target": a, "endpoint": a})
 
 
 @app.post("/api/fail")
@@ -385,10 +428,16 @@ async def api_fail(body: dict) -> JSONResponse:
         return JSONResponse({"error": "Need a and b"}, status_code=400)
     if _controller is not None and _controller.is_running():
         _controller.fail_link(a, b)
-    elif _net is not None:
+    elif _manual_sim_mode and _net is not None:
         _net.fail_link(a, b)
     else:
-        return JSONResponse({"error": "No simulation or controller running"}, status_code=503)
+        _, _, ext_ports = await asyncio.to_thread(discover_external_udp_routers)
+        if ext_ports and a in ext_ports and b in ext_ports:
+            _send_external_link_control("DROP_LINK", a, b, ext_ports)
+        elif _net is not None:
+            _net.fail_link(a, b)
+        else:
+            return JSONResponse({"error": "No simulation or controller running"}, status_code=503)
     await broadcast_state()
     return JSONResponse({"ok": True})
 
@@ -400,10 +449,16 @@ async def api_restore(body: dict) -> JSONResponse:
         return JSONResponse({"error": "Need a and b"}, status_code=400)
     if _controller is not None and _controller.is_running():
         _controller.restore_link(a, b)
-    elif _net is not None:
+    elif _manual_sim_mode and _net is not None:
         _net.restore_link(a, b)
     else:
-        return JSONResponse({"error": "No simulation or controller running"}, status_code=503)
+        _, _, ext_ports = await asyncio.to_thread(discover_external_udp_routers)
+        if ext_ports and a in ext_ports and b in ext_ports:
+            _send_external_link_control("RESTORE_LINK", a, b, ext_ports)
+        elif _net is not None:
+            _net.restore_link(a, b)
+        else:
+            return JSONResponse({"error": "No simulation or controller running"}, status_code=503)
     await broadcast_state()
     return JSONResponse({"ok": True})
 
@@ -429,6 +484,8 @@ async def api_config(body: dict) -> JSONResponse:
 @app.post("/api/demo/count-to-infinity")
 async def api_demo_cti(body: dict) -> JSONResponse:
     """One-click: load A-B-C, converge, fail B-C, with or without PR."""
+    global _manual_sim_mode
+    _manual_sim_mode = True
     with_fix = bool(body.get("with_fix", False))
     await start_network("count_to_infinity")
     net = get_net()
@@ -462,6 +519,8 @@ async def api_demo_cti(body: dict) -> JSONResponse:
 @app.post("/api/demo/failure-recovery")
 async def api_demo_failure() -> JSONResponse:
     """One-click: default mesh, fail A-B, wait, restore A-B."""
+    global _manual_sim_mode
+    _manual_sim_mode = True
     await start_network("default")
     net = get_net()
     await asyncio.to_thread(net.wait_until_converged, 1.0, 20)

@@ -1,321 +1,186 @@
-# Distributed Distance Vector Routing with Link Failure Recovery
+# Technical Report: Distributed Distance-Vector Routing with Link-Failure Recovery
 
-**Course:** Computer Networks  
-**Type:** Simulation project (no physical hardware)
-
-## Team
-
-| Name | Role |
-| --- | --- |
-| Muhammad Nouman Shakeel | Implementation & report |
-| Aarish Muhammad | Implementation & report |
-| Ebrahim Imran | Implementation & report |
+**Course:** EE 347 — Computer Networks (BSAI-2, Fall 2026)  
+**Group:** Group 5  
+**Repository:** `https://github.com/aarish-ai/distributed-distance-vector-routing-with-link-failure-recovery`
 
 ---
 
-## 1. Introduction
+## Team & Individual Contributions
 
-Distance-vector routing is how classic protocols such as **RIP** let each router learn paths without a global map. Every router keeps a table of *(destination → next hop, cost)* and periodically tells its neighbours what it knows. Neighbours combine those advertisements with the cost of the direct link — the **Bellman-Ford** step — and the network converges on usable routes.
-
-This project simulates that process in Python:
-
-- Routers exchange advertisements over **in-process threads** (async neighbour chatter without real sockets).
-- Links can **fail and recover at runtime**.
-- **Split horizon** and **poison reverse** can be toggled to show how they stop **count-to-infinity**.
-- A **browser UI** shows the live topology and every routing table for viva demos.
+| Team Member | Reg. No. | Primary Responsibilities & Contributions |
+| :--- | :--- | :--- |
+| **Muhammad Nouman Shakeel** | 546177 | Core `Router` class (`dv_routing/router.py`), distributed Bellman-Ford update & direct-link fallback, routing table schema, Split Horizon & Poison Reverse loop mitigation (`build_advertisement`), and Scope Report v2 compilation. |
+| **Aarish Muhammad** | 542859 | IPv4 UDP transport layer (`dv_routing/udp_transport.py`), autonomous `RouterProcess` daemon (`dv_routing/router_process.py`), multi-process `NetworkLauncherController` (`dv_routing/launcher.py`), silence-based route expiry timers (`3 × interval`), rate-limited triggered updates, and passive WebSocket observer alignment (`web/server.py`). |
+| **Muhammad Ebrahim Imran** | 544119 | Application `DATA` forwarding engine (`dv_routing/forwarding.py`), hop-limit decrement & drop logic, hybrid CLI (`cli.py`), loopback Wireshark packet capture (`docs/captures/control_overhead.pcapng`), and T1–T10 benchmark evaluation & log analysis (`demos/run_evaluation_suite.py`). |
 
 ---
 
-## 2. Network diagram (default topology)
+## 1. Problem Statement & Objectives
 
-Six routers with redundant paths so a single link failure still leaves a route:
-
-```text
-        A ----1---- B ----1---- C
-        |           |           |
-        4           2           3
-        |           |           |
-        F ----1---- E ----1---- D
-```
-
-File: `topologies/default.txt`
-
-For count-to-infinity we use the classic line:
-
-```text
-        A ----1---- B ----1---- C
-```
-
-File: `topologies/count_to_infinity.txt`
+Static textbook diagrams of distance-vector routing obscure how asynchronous message passing, packet loss, link-cost changes, silence timeouts, and count-to-infinity loops unfold across independent routers. Our objective was to build an observable, verifiable, **decentralized** software-router network in Python where:
+1. Six independent virtual router processes (`A–F`) communicate strictly over IPv4 loopback UDP sockets (`127.0.0.1:10001–10006`) with **no centralized route computation**.
+2. Each router maintains an isolated routing table (`destination`, `next_hop`, `cost`, `last_updated`), with self-route `0` and `INF = 16`.
+3. Routers detect link failure via **silence** (`3 × interval = 6.0 s` at `interval=2.0s`) without deleting topology edges, reroute over alternate paths (`A–F–E–B`, cost `7`), and recover direct paths (`A–B`, cost `1`) upon restoration.
+4. Loop mitigation (**Split Horizon** and **Poison Reverse**) can be toggled and compared against unmitigated count-to-infinity on a 3-router line (`A–B–C`).
+5. Application `DATA` packets (`src`, `dst`, `packet_id`, `hop_limit`, `payload`) are forwarded hop-by-hop and dropped when `hop_limit` reaches `0`.
+6. **Bonus Extensions:** Rate-limited triggered updates vs. periodic-only updates (`T9`), asymmetric multi-link mitigation (`T10`), and cross-platform synthetic UDP packet delay/loss injection (`--packet-loss`, `--packet-delay-ms`).
 
 ---
 
-## 3. How distance-vector routing works
+## 2. Approved Scope & Requirements Compliance (R1–R12)
 
-### 3.1 Routing table
-
-Each router stores, for every destination it knows:
-
-| Field | Meaning |
-| --- | --- |
-| Destination | Who we want to reach |
-| Next hop | Immediate neighbour to forward toward |
-| Cost | Total distance (sum of link costs along the chosen path) |
-
-Every router always has a row for itself with cost `0`.
-
-### 3.2 Bellman-Ford update (the viva rule)
-
-When router **R** receives an advertisement from neighbour **N**:
-
-```text
-for each destination D in N's advertisement:
-    candidate = link_cost(R, N) + advertised_cost(N → D)
-
-    if candidate < R's current cost to D:
-        install route: next_hop = N, cost = candidate
-
-    else if R already reaches D via N and the cost changed:
-        refresh that row (cost may have gone up after a failure)
-```
-
-This is exactly the code path in `dv_routing/router.py` → `update_from_advertisement()`.
-
-### 3.3 Periodic advertisements
-
-Each router runs a **daemon thread** that:
-
-1. Drains a private inbox of neighbour advertisements and applies Bellman-Ford.
-2. Periodically builds a distance vector and enqueues it to each live neighbour.
-
-So message passing is concurrent and ordered only by timing — close to how real DV protocols behave, without needing UDP sockets.
-
-### 3.4 Convergence
-
-The network is **converged** when every router's table fingerprint stays unchanged for a short stability window (about one second). The simulator then prints all tables.
+| ID | Requirement | Implementation & Verification |
+| :--- | :--- | :--- |
+| **R1** | Topology loading & 6-process UDP startup (`10001–10006`) | `dv_routing/topology.py`, `dv_routing/launcher.py`, `topologies/default.txt` |
+| **R2** | Independent routing tables (`dest`, `next_hop`, `cost`, `last_updated`, `INF=16`) | `dv_routing/router.py` (`RouteEntry`, `Router`) |
+| **R3** | Decentralized Bellman-Ford update | `Router.update_from_advertisement()` |
+| **R4** | Periodic UDP advertisements (`2.0 s` default) | `RouterProcess._timer_loop()` + `UDPTransport` |
+| **R5** | Neighbor & route expiry timeout (`3 × interval = 6.0 s`) | `RouterProcess._timer_loop()` + `Router.invalidate_via()` |
+| **R6** | Silence-based failure & recovery without edge deletion | `RouterProcess._dropped_links` + `DROP_LINK` / `RESTORE_LINK` |
+| **R7** | Runtime link cost change via CLI | `cli.py link-cost` + `SET_COST` + `Router.set_neighbor()` |
+| **R8** | Loop mitigation toggles (`none`, `split-horizon`, `poison-reverse`) | `dv_routing.launcher --mitigation`, `cli.py interactive --mitigation` |
+| **R9** | Application DATA forwarding & TTL drop at `0` | `dv_routing/forwarding.py` (`DataPacket`, `forward_data_packet`) |
+| **R10** | Sequential hop-by-hop `show path src dst` | `cli.py show path A D` |
+| **R11** | Passive observable telemetry (Web UI & CLI) | `web/server.py` (`http://127.0.0.1:8765`) & `cli.py tables` |
+| **R12** | Reproducible demonstration & benchmark scripts | `demos/run_failure_recovery.py`, `run_count_to_infinity.py`, `run_evaluation_suite.py` |
 
 ---
 
-## 4. Link failure and recovery
+## 3. Background & Architecture
 
-### Failure (`fail A-B`)
+### 3.1 Topologies
+- **Default 6-Router Mesh (`topologies/default.txt`):** `A–B (1)`, `A–F (4)`, `B–C (1)`, `B–E (2)`, `C–D (3)`, `D–E (1)`, `E–F (1)`.
+- **Count-to-Infinity Line (`topologies/count_to_infinity.txt`):** `A–B (1)`, `B–C (1)`.
+- **Triangle (`topologies/triangle.txt`):** `X–Y (1)`, `Y–Z (2)`, `Z–X (4)`.
+- **Asymmetric Multi-Link (`topologies/asymmetric.txt`):** `A–B (1)`, `B–C (1)`, `A–D (4)`, `B–D (5)`, `C–D (2)`.
 
-1. Remove the link from the live link set (packets / ads no longer cross it).
-2. Both endpoints drop the neighbour relationship.
-3. Any route whose **next hop** was the dead neighbour is set to **unreachable** (`cost = INF`).
-4. Both routers immediately re-advertise so others learn the bad news.
+### 3.2 Decentralized Control Plane & UDP Wire Protocol
+Each router runs as an isolated OS process (`dv_routing/router_process.py`) binding an IPv4 `SOCK_DGRAM` socket (`dv_routing/udp_transport.py`) with `SO_EXCLUSIVEADDRUSE` on Windows to prevent silent port collisions. Routers exchange UTF-8 JSON datagrams:
+- **`ADVERT`:** `{"type": "ADVERT", "sender": "A", "vector": {"A": 0, "B": 1, ...}}`
+- **`DATA`:** `{"type": "DATA", "sender": "A", "packet": {"src": "A", "dst": "D", "packet_id": "pkt-A-1", "hop_limit": 16, "payload": "...", "hops": [...]}}`
+- **`CONTROL`:** `DROP_LINK`, `RESTORE_LINK`, `SET_COST`, `QUERY_TABLE`, `QUERY_DATA`, `STOP`
 
-### Recovery (`restore A-B`)
+### 3.3 Bellman-Ford, Silence Expiry & Loop Mitigation
+For neighbor advertisement $N \to D$, router $R$ computes:
+$$\text{candidate}(R \to D \text{ via } N) = \text{cost}(R, N) + \text{advertised}(N \to D)$$
+Routes update when $\text{candidate} < \text{current}$, or when the incumbent next hop $N$ reports a changed cost (falling back to any cheaper direct neighbor link if available). If no `ADVERT` arrives from a neighbor for $3 \times \text{interval}$, routes via that neighbor expire to `INF = 16` and updated vectors propagate.
+- **Split Horizon:** Omits routes whose `next_hop == to_neighbor`.
+- **Poison Reverse:** Advertises those routes with cost `INF = 16`, breaking 2-node loops in a single update cycle.
+- **Rate-Limited Triggered Updates (Bonus):** `RouterProcess._trigger_advertisement()` broadcasts immediate updates on table changes while coalescing bursts within `min_triggered_interval`.
 
-1. Put the link back with its original cost.
-2. Re-seed the one-hop neighbour routes.
-3. Re-advertise; Bellman-Ford picks better paths again as updates flood.
+### 3.4 Module Map
 
-### Demo flow (viva)
-
-```bash
-python demos/run_failure_recovery.py
-```
-
-Typical story on the default mesh when **A–B** fails:
-
-- **Before:** A reaches B at cost 1 (direct).
-- **After failure:** A still reaches B via the long way (A–F–E–B), cost rises.
-- **After restore:** Direct A–B cost 1 returns.
-
-The web UI one-click button **“Failure recovery”** runs the same idea live.
-
----
-
-## 5. Count-to-infinity
-
-### The problem
-
-On the line `A — B — C`, after **B–C** fails:
-
-- B correctly marks C unreachable… for a moment.
-- But A still advertises “I can reach C with cost 2” (the old path via B).
-- B believes A and installs `C via A, cost 3`.
-- A then learns from B and installs `C via B, cost 4`.
-- Costs climb toward infinity — a **routing loop**.
-
-### Split horizon
-
-Do **not** advertise a route back to the neighbour you learned it from.  
-A will not tell B “I can reach C” if A’s next hop for C is B.
-
-### Poison reverse (stronger)
-
-Still send the route, but advertise cost **INF** toward the neighbour you learned it from.  
-B immediately learns that A’s path is poisoned and does not bounce the route.
-
-### Demo
-
-```bash
-python demos/run_count_to_infinity.py
-```
-
-Or in the UI:
-
-1. **Count-to-∞ without fix** — watch A→C and B→C costs climb.
-2. **Count-to-∞ with poison reverse** — C becomes INF quickly on A and B.
-
-Infinity in this sim is **16** (RIP-style), so demos finish in a few seconds.
+| Module / File | Responsibility |
+| :--- | :--- |
+| `dv_routing/router.py` | Routing table (`RouteEntry`), Bellman-Ford update, direct-link fallback, SH/PR vector builder |
+| `dv_routing/router_process.py` | Autonomous UDP router daemon, silence timers, rate-limited triggered updates, synthetic delay/loss |
+| `dv_routing/udp_transport.py` | IPv4 UDP socket wrapper, JSON datagram listener/sender |
+| `dv_routing/launcher.py` | Multi-process `spawn` launcher & UDP controller (`NetworkLauncherController`) |
+| `dv_routing/forwarding.py` | `DataPacket` & `forward_data_packet()` hop-limit decrement and drop logic |
+| `dv_routing/network.py` | In-process threaded simulator fallback |
+| `dv_routing/topology.py` | Text topology parser |
+| `cli.py` | Section 8 CLI (`send`, `link-fail`, `link-restore`, `link-cost`, `show path`, `tables`, `interactive`) |
+| `web/server.py`, `web/static/*` | FastAPI + WebSocket passive UDP observer & standalone UI (`127.0.0.1:8765`) |
+| `demos/` | `run_failure_recovery.py`, `run_count_to_infinity.py`, `run_evaluation_suite.py` |
 
 ---
 
-## 6. How to run
+## 4. Test Environment & Methodology
 
-### Install
-
-```bash
-pip install -r requirements.txt
-```
-
-### Live visualizer (recommended for viva)
-
-```bash
-python -m web.server --port 8765
-```
-
-Open http://127.0.0.1:8765
-
-### Interactive CLI
-
-```bash
-python cli.py
-```
-
-### Scripted demos
-
-```bash
-python demos/run_failure_recovery.py
-python demos/run_count_to_infinity.py
-```
+- **Host OS & Runtime:** Windows 11 (`Windows 11` / `10.0.x`), Python `3.14.5`, IPv4 loopback `127.0.0.1`.
+- **Automated Verification:** `pytest` suite covering unit, integration, WebSocket/REST observer, and end-to-end Section 8 compliance tests.
+- **Benchmarking (`demos/run_evaluation_suite.py --trials 5`):**
+  - 5 independent trials per scenario (`T1–T10`), subtracting the convergence stability window `stable_for` per Section 6.1.
+  - Measures convergence time, DATA packet delivery ratio, control messages, and serialized JSON byte overhead.
+- **Wireshark Capture (`docs/captures/control_overhead.pcapng`):**
+  - Captured on `Npcap Loopback Adapter` (`udp.port >= 10001 and udp.port <= 10006`) running `default.txt` at `interval = 2.0 s`.
 
 ---
 
-## 7. Screenshots (live visualizer)
+## 5. Results & Analysis
 
-Captured from http://127.0.0.1:8765 while running the web lab:
+### Table A: Baseline Converged Routing Tables Across All Six Routers (`T1`, 5 Trials)
+*(All 5 trials converged with `delivery_ratio = 1.0`, median convergence time `0.1556 s` [range `0.1541–0.1584 s`], mean `89.4` control messages / `8,314.2 B`.)*
 
-| Scenario | Image |
-| --- | --- |
-| Default 6-router mesh (converged) | [`docs/screenshots/viz-default-mesh.png`](docs/screenshots/viz-default-mesh.png) |
-| Count-to-∞ without fix (B–C down, costs → INF) | [`docs/screenshots/viz-count-to-infinity-without-fix.png`](docs/screenshots/viz-count-to-infinity-without-fix.png) |
-| Count-to-∞ with poison reverse | [`docs/screenshots/viz-count-to-infinity-with-poison.png`](docs/screenshots/viz-count-to-infinity-with-poison.png) |
-| Failure recovery — A–B down, alternate paths | [`docs/screenshots/viz-failure-ab-down.png`](docs/screenshots/viz-failure-ab-down.png) |
+| Router | To A | To B | To C | To D | To E | To F |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **A** | A (0) | B (1) | B (2) | B (4) | B (3) | F (4) |
+| **B** | A (1) | B (0) | C (1) | E (3) | E (2) | E (3) |
+| **C** | B (2) | B (1) | C (0) | D (3) | B (3) | B (4) |
+| **D** | E (4) | E (3) | C (3) | D (0) | E (1) | E (2) |
+| **E** | B (3) | B (2) | B (3) | D (1) | E (0) | F (1) |
+| **F** | A (4) | E (3) | E (4) | E (2) | E (1) | F (0) |
 
-![Default mesh](docs/screenshots/viz-default-mesh.png)
+### Table B: Route `A → B` Before, During, and After Link `A–B` Failure (`T2`, 5 Trials)
 
-![A–B failed on default mesh](docs/screenshots/viz-failure-ab-down.png)
+| Event | Route `A → B` Next Hop | Total Cost | Median Reroute Time (Range) | Delivery Ratio | Cumulative Control Overhead |
+| :--- | :--- | :---: | :--- | :---: | :--- |
+| **Baseline** | `B` (direct `A–B`) | `1` | `0.0000 s` | `1.0` | `90.6` msgs (`8,425.8 B`) |
+| **Link `A–B` Failed** | `F` (`A–F–E–B`) | `7` | `0.3040 s` (`0.3026–0.4541 s`) | `1.0` | `164.4` msgs (`15,289.2 B`) |
+| **Link `A–B` Restored** | `B` (direct `A–B`) | `1` | `0.1531 s` (`0.1526–0.1556 s`) | `1.0` | `222.0` msgs (`20,646.0 B`) |
 
-## 8. Sample logs
+### Table C: Count-to-Infinity Cost Escalation (`T3` vs. `T4` vs. `T5`, Trial 1)
 
-### Failure recovery (excerpt)
+| Step | `T3` No Mitigation (`t`, `A→C`, `B→C`) | `T4` Poison Reverse (`t`, `A→C`, `B→C`) | `T5` Split Horizon (`t`, `A→C`, `B→C`) |
+| :---: | :--- | :--- | :--- |
+| **0** | `0.000 s`: `2`, `1` | `0.000 s`: `2`, `1` | `0.000 s`: `2`, `1` |
+| **1** | `0.041 s`: `2`, `3` | `0.000 s`: `2`, `INF` | `0.000 s`: `2`, `INF` |
+| **2** | `0.121 s`: `6`, `5` | `0.051 s`: `INF`, `INF` *(stopped)* | `0.051 s`: `INF`, `INF` *(stopped)* |
+| **3–5** | `0.202–0.363 s`: `6→10→14` | — | — |
+| **6** | `0.443 s`: `INF`, `INF` *(reached 16)* | — | — |
 
-```text
-Routers (6): A, B, C, D, E, F
-Links (7):
-  A -- B  cost=1
-  ...
+### Table D: Control-Message Overhead Across Scenarios (`T1`, `T2`, `T6` Interval Sweep, 5 Trials)
 
-[info] Network started — routers advertising.
-[info] Network converged (tables stable).
+| Scenario / Setting | Median Convergence Time (Range) | Mean Control Messages | Mean Serialized Bytes |
+| :--- | :--- | :---: | :---: |
+| **T1 Baseline** (`0.25 s`, PR) | `0.1556 s` (`0.1541–0.1584 s`) | `89.4` | `8,314.2 B` |
+| **T2 Full Fail+Restore** (`0.25 s`) | `0.3040 s` fail / `0.1531 s` restore | `222.0` | `20,646.0 B` |
+| **T6 Sweep `interval=1.0 s`** | `0.2554 s` (`0.2535–0.2569 s`) | `60.8` | `5,654.4 B` |
+| **T6 Sweep `interval=2.0 s`** | `0.2076 s` (`0.2052–0.2083 s`) | `60.0` | `5,580.0 B` |
+| **T6 Sweep `interval=5.0 s`** | `0.2080 s` (`0.2070–0.2164 s`) | `60.0` | `5,580.0 B` |
 
-=== BEFORE FAILURE ===
-Router A
-  Dest     NextHop    Cost
-  A        A          0
-  B        B          1
-  ...
+### Additional Required & Bonus Experiments (`T7–T10`, 5 Trials)
+- **T7 Runtime Link-Cost Change (`B–C: 1 → 5`):** `A→C` updates from cost `2` to `6` (`A→B→C`, still cheaper than `A→B→E→D→C = 7`) in median `0.1528 s`.
+- **T8 Repeated Transient Failure (5 Cycles):** All `25/25` fail/restore cycles across 5 trials reconverged cleanly without deadlocks or route leakage (median cycle time `1.2043 s`).
+- **T9 Bonus — Real UDP Periodic vs. Triggered vs. Rate-Limited (`default.txt`, `interval=0.8s`, `rate_limit=0.35s`):**
+  - `periodic_only`: `0.8360 s` median convergence, `42.0` UDP packets (`3,545.2 B`), `delivery_ratio = 1.0`.
+  - `triggered_unthrottled`: `0.0019 s` median convergence (~440× faster), `47.6` UDP packets (`4,059.0 B`), `delivery_ratio = 1.0`.
+  - `triggered_rate_limited`: `0.3684 s` median convergence, `44.0` UDP packets (`3,709.0 B`), balancing responsiveness with burst throttling.
+- **T10 Bonus — Asymmetric Multi-Link (`asymmetric.txt`):** Splitting `B–C` converged to `A→C = 6` (`A–D–C`) in `0.2021 s` (`88.2` msgs) under Poison Reverse and `0.2024 s` (`88.2` msgs) under Split Horizon, vs. `0.2225 s` (`101.2` msgs) unmitigated.
 
-[fail] Link A-B FAILED
-[info] Network converged (tables stable).
+### Graphs & Wireshark Verification
 
-=== AFTER FAILURE ===
-Router A
-  Dest     NextHop    Cost
-  B        F          7      # via F–E–B after direct link died
-  ...
+![Graph 1: Convergence Time by Scenario](docs/graphs/graph1_convergence_time.png)
 
-[restore] Link A-B RESTORED (cost=1)
-=== AFTER RECOVERY ===
-Router A
-  B        B          1      # direct path back
-```
+![Graph 2: Count-to-Infinity Cost Escalation vs Mitigation](docs/graphs/graph2_count_to_infinity.png)
 
-### Count-to-infinity without fix (excerpt)
+![Graph 3: Periodic vs Triggered vs Rate-Limited UDP](docs/graphs/graph3_triggered_vs_periodic.png)
 
-```text
->>> Failing link B-C
-  t+0.0s  A→C=  2  B→C=  3
-  t+0.1s  A→C=  6  B→C=  7
-  t+0.2s  A→C= 10  B→C= 11
-  t+0.3s  A→C= 14  B→C= 13
-  t+0.4s  A→C=INF  B→C=INF
-Result: reached INF (counted to infinity).
-```
-
-### With poison reverse
-
-```text
->>> Failing link B-C
-  t+0.0s  A→C=  2  B→C=INF
-  t+0.1s  A→C=INF  B→C=INF
-Result: A correctly marks C unreachable (poison reverse worked).
-```
+**Wireshark Capture Analysis (`docs/captures/control_overhead.pcapng`):**
+- **698** valid UTF-8 JSON `ADVERT` UDP frames captured strictly over `127.0.0.1` across ports `10001–10006` (`14` directed neighbor links, `0` non-neighbor leaks).
+- Steady-state arrival rate: **`7.054 packets/sec`** vs. theoretical $\frac{14}{2.0\text{ s}} = 7.000\text{ packets/sec}$ ($+0.77\%$ timer variance); total wire volume `86,634 B` (`7.28 kbps`), mean frame `124.12 B` (`92.12 B` JSON payload + `32 B` loopback/IP/UDP headers).
 
 ---
 
-## 9. Module map (for code walkthrough)
+## 6. Limitations, External Components & References
 
-| Module | Responsibility |
-| --- | --- |
-| `dv_routing/topology.py` | Parse `ROUTER` / `LINK` files |
-| `dv_routing/router.py` | Table + Bellman-Ford + SH/PR advertisement build |
-| `dv_routing/network.py` | Threads, queues, fail/restore, convergence |
-| `cli.py` | Interactive viva control |
-| `web/server.py` | FastAPI + WebSocket API |
-| `web/static/` | Live graph + tables UI |
-| `demos/` | Scripted failure & CTI scenarios |
+### Limitations
+- Single-host loopback (`127.0.0.1`) execution means timings reflect OS process scheduling rather than physical WAN propagation latency.
+- Application-level forwarding over UDP; host OS kernel routing tables are not modified.
+- No cryptographic packet authentication or multi-user access control.
 
----
+### External Components
+- **FastAPI**, **Uvicorn**, **WebSockets** (web observer server), **Matplotlib** & **ReportLab** (plots & PDF generation), **Pytest** / **HTTPX** (testing), **Wireshark / Npcap** (packet capture).
 
-## 10. Viva Q&A
-
-**Q1. What is a distance vector?**  
-A: A list each router maintains of distances (costs) to all known destinations, plus the next hop for each. It does **not** store the full path — only “how far” and “which neighbour first”.
-
-**Q2. Why is the update called Bellman-Ford?**  
-A: Because the candidate cost is `link_to_neighbour + neighbour’s_cost_to_dest`, which is the distributed form of the Bellman-Ford relaxation used in shortest-path algorithms.
-
-**Q3. How do routers talk in this project?**  
-A: Each router has a background thread and an inbox queue. Advertisements are Python objects passed between threads — an in-process model of asynchronous neighbour exchange.
-
-**Q4. What happens when a link fails?**  
-A: The link is removed from the live set, both ends drop the neighbour, routes that used that neighbour as next hop become INF, and fresh advertisements spread the bad news until tables reconverge on alternate paths (if any).
-
-**Q5. What is count-to-infinity?**  
-A: After a failure, two routers may keep advertising a destination through each other, so the reported cost increases step by step instead of immediately becoming unreachable.
-
-**Q6. Split horizon vs poison reverse?**  
-A: Split horizon **omits** routes learned via a neighbour when advertising back to that neighbour. Poison reverse still sends them but with cost **INF**, so the neighbour drops the loop faster.
-
-**Q7. Why set infinity to 16?**  
-A: Same idea as RIP: a small infinity makes “counting to infinity” finish quickly in demos, while still being larger than any legitimate path cost in our sample topologies.
-
-**Q8. Does this simulate real RIP packets?**  
-A: No — it is an educational simulation of the **algorithm and failure behaviour**, not a wire-compatible RIP stack. That keeps the update rule readable for viva.
-
-**Q9. How would you show recovery in the viva?**  
-A: Load the default mesh → show tables → fail A–B → wait / show new next hops → restore A–B → show direct costs return. Same flow works in CLI or the browser UI.
-
-**Q10. What if there is no alternate path?**  
-A: After failure and convergence, destinations beyond the cut become INF on the isolated side (as in the A–B–C demo when B–C is cut and poison reverse is on).
+### References
+1. C. Hedrick, *"Routing Information Protocol,"* RFC 1058, IETF, June 1988.
+2. G. Malkin, *"RIP Version 2,"* RFC 2453, IETF, November 1998.
+3. J. F. Kurose and K. W. Ross, *Computer Networking: A Top-Down Approach*, Pearson.
+4. Python Software Foundation, `socket` & `multiprocessing` Documentation.
 
 ---
 
-## 11. Conclusion
+## 7. Conclusion
 
-We built a complete, readable distance-vector simulator with threaded advertisements, runtime link failure/recovery, split horizon / poison reverse, scripted demos, an interactive CLI, and a live browser visualization. The Bellman-Ford update rule is isolated in `Router.update_from_advertisement` so it can be explained line-by-line in a viva.
+The implemented system satisfies all 12 Scope Report requirements (`R1–R12`), all Course Handout Submission 2 deliverables, and the optional rate-limited triggered-update and asymmetric-topology extensions, backed by automated tests, 5-trial empirical CSV logs, plots, and Wireshark packet captures.

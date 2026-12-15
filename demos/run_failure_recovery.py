@@ -16,6 +16,17 @@ from dv_routing import INF, Network, load_topology  # noqa: E402
 from dv_routing.launcher import NetworkLauncherController, launch_network  # noqa: E402
 
 
+def _parse_cost(cost: object) -> int:
+    """Normalizes serialized route costs (int or 'INF') into an integer metric."""
+    if cost is None:
+        return INF
+    if isinstance(cost, str):
+        if cost.strip().upper() == "INF":
+            return INF
+        return int(cost)
+    return int(cost)
+
+
 def format_table_dict(router_name: str, table_dict: dict) -> str:
     """Formats a router table dictionary into pretty ASCII lines."""
     lines = [f"Router {router_name}"]
@@ -23,8 +34,8 @@ def format_table_dict(router_name: str, table_dict: dict) -> str:
     lines.append(f"  {'----':<8} {'-------':<10} {'----':<6}")
     for dest, entry in sorted(table_dict.items()):
         hop = entry.get("next_hop") or "-"
-        cost = entry.get("cost")
-        cost_str = "INF" if cost is None or cost >= INF else str(cost)
+        cost_val = _parse_cost(entry.get("cost"))
+        cost_str = "INF" if cost_val >= INF else str(cost_val)
         lines.append(f"  {dest:<8} {hop:<10} {cost_str:<6}")
     return "\n".join(lines)
 
@@ -76,7 +87,9 @@ def run_process_mode(args: argparse.Namespace, a: str, b: str) -> None:
 
         print(f"\n=== FAILING LINK {a}-{b} ===")
         controller.fail_link(a, b)
-        tables = wait_converged_process(controller, stable_for=1.0, timeout=25)
+        fail_stable = max(1.0, args.interval * 3.5)
+        fail_timeout = max(25.0, args.interval * 8.0)
+        tables = wait_converged_process(controller, stable_for=fail_stable, timeout=fail_timeout)
         print("\n=== AFTER FAILURE ===")
         print("\n\n".join(format_table_dict(r, tbl) for r, tbl in sorted(tables.items())))
 
@@ -131,7 +144,7 @@ def main() -> None:
     parser.add_argument("--interval", type=float, default=0.25, help="Advertisement interval")
     args = parser.parse_args()
 
-    a, b = args.fail.split("-")
+    a, b = [part.strip().upper() for part in args.fail.split("-", 1)]
     topo = load_topology(args.topology)
     print(topo.summary())
     print()

@@ -18,6 +18,7 @@ from typing import Dict, Optional, Tuple
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
+from dv_routing.forwarding import DataPacket, forward_data_packet  # noqa: E402
 from dv_routing.launcher import NetworkLauncherController, launch_network  # noqa: E402
 from dv_routing.network import Network  # noqa: E402
 from dv_routing.router import INF  # noqa: E402
@@ -108,7 +109,9 @@ def discover_routers(
             data, addr = sock.recvfrom(65535)
         except (socket.timeout, TimeoutError):
             break
-        except (ConnectionResetError, ConnectionRefusedError, OSError):
+        except (ConnectionResetError, ConnectionRefusedError):
+            continue
+        except OSError:
             break
         try:
             msg = json.loads(data.decode("utf-8"))
@@ -132,6 +135,17 @@ def resolve_router_port(router: str, base_port: int = 10001, ports_map: Optional
     return base_port
 
 
+def _parse_cost(cost: object) -> int:
+    """Normalizes serialized route costs (int or 'INF') into an integer metric."""
+    if cost is None:
+        return INF
+    if isinstance(cost, str):
+        if cost.strip().upper() == "INF":
+            return INF
+        return int(cost)
+    return int(cost)
+
+
 def format_table_dict(router_name: str, table_dict: dict) -> str:
     """Formats a single router's table dictionary into pretty ASCII lines."""
     lines = [f"Router {router_name}"]
@@ -139,8 +153,8 @@ def format_table_dict(router_name: str, table_dict: dict) -> str:
     lines.append(f"  {'----':<8} {'-------':<10} {'----':<6}")
     for dest, entry in sorted(table_dict.items()):
         hop = entry.get("next_hop") or "-"
-        cost = entry.get("cost")
-        cost_str = "INF" if cost is None or cost >= INF else str(cost)
+        cost_val = _parse_cost(entry.get("cost"))
+        cost_str = "INF" if cost_val >= INF else str(cost_val)
         lines.append(f"  {dest:<8} {hop:<10} {cost_str:<6}")
     return "\n".join(lines)
 
@@ -184,14 +198,15 @@ def trace_path(
             return f"Path: {' -> '.join(segments)} | Destination {dst} unreachable from {curr} (not in table)"
 
         next_hop = dest_entry.get("next_hop")
-        dest_cost = dest_entry.get("cost", INF)
+        dest_cost = _parse_cost(dest_entry.get("cost", INF))
         if next_hop is None or dest_cost >= INF:
             return f"Path: {' -> '.join(segments)} | Destination {dst} unreachable from {curr} (cost=INF)"
 
         # Direct link cost from curr to next_hop
         next_hop_entry = tbl.get(next_hop)
-        if next_hop_entry and next_hop_entry.get("cost") is not None and next_hop_entry.get("cost") < INF:
-            link_cost = next_hop_entry.get("cost", 1)
+        nh_cost = _parse_cost(next_hop_entry.get("cost")) if next_hop_entry else INF
+        if next_hop_entry and nh_cost < INF:
+            link_cost = nh_cost
         else:
             link_cost = 1
 
@@ -296,7 +311,10 @@ Commands
 def cmd_send(args: argparse.Namespace) -> None:
     src = args.src.upper()
     dst = args.dst.upper()
-    port = resolve_router_port(src, args.base_port)
+    _, ports_map = discover_routers(base_port=args.base_port, timeout=0.25)
+    port = resolve_router_port(src, args.base_port, ports_map)
+    if ports_map and src not in ports_map:
+        print(f"Warning: Router {src} not found among active routers {sorted(ports_map.keys())}.")
     pkt_dict = {
         "src": src,
         "dst": dst,
@@ -318,8 +336,9 @@ def cmd_send(args: argparse.Namespace) -> None:
 def cmd_link_fail(args: argparse.Namespace) -> None:
     ep1 = args.endpoint1.upper()
     ep2 = args.endpoint2.upper()
-    port1 = resolve_router_port(ep1, args.base_port)
-    port2 = resolve_router_port(ep2, args.base_port)
+    _, ports_map = discover_routers(base_port=args.base_port, timeout=0.25)
+    port1 = resolve_router_port(ep1, args.base_port, ports_map)
+    port2 = resolve_router_port(ep2, args.base_port, ports_map)
     msg1 = {"type": MSG_TYPE_CONTROL, "action": "DROP_LINK", "neighbor": ep2, "target": ep2, "endpoint": ep2}
     msg2 = {"type": MSG_TYPE_CONTROL, "action": "DROP_LINK", "neighbor": ep1, "target": ep1, "endpoint": ep1}
     send_udp("127.0.0.1", port1, msg1)
@@ -330,8 +349,9 @@ def cmd_link_fail(args: argparse.Namespace) -> None:
 def cmd_link_restore(args: argparse.Namespace) -> None:
     ep1 = args.endpoint1.upper()
     ep2 = args.endpoint2.upper()
-    port1 = resolve_router_port(ep1, args.base_port)
-    port2 = resolve_router_port(ep2, args.base_port)
+    _, ports_map = discover_routers(base_port=args.base_port, timeout=0.25)
+    port1 = resolve_router_port(ep1, args.base_port, ports_map)
+    port2 = resolve_router_port(ep2, args.base_port, ports_map)
     msg1 = {"type": MSG_TYPE_CONTROL, "action": "RESTORE_LINK", "neighbor": ep2, "target": ep2, "endpoint": ep2}
     msg2 = {"type": MSG_TYPE_CONTROL, "action": "RESTORE_LINK", "neighbor": ep1, "target": ep1, "endpoint": ep1}
     send_udp("127.0.0.1", port1, msg1)
@@ -342,8 +362,9 @@ def cmd_link_restore(args: argparse.Namespace) -> None:
 def cmd_link_cost(args: argparse.Namespace) -> None:
     ep1 = args.endpoint1.upper()
     ep2 = args.endpoint2.upper()
-    port1 = resolve_router_port(ep1, args.base_port)
-    port2 = resolve_router_port(ep2, args.base_port)
+    _, ports_map = discover_routers(base_port=args.base_port, timeout=0.25)
+    port1 = resolve_router_port(ep1, args.base_port, ports_map)
+    port2 = resolve_router_port(ep2, args.base_port, ports_map)
     msg1 = {"type": MSG_TYPE_CONTROL, "action": "SET_COST", "neighbor": ep2, "target": ep2, "endpoint": ep2, "cost": args.cost}
     msg2 = {"type": MSG_TYPE_CONTROL, "action": "SET_COST", "neighbor": ep1, "target": ep1, "endpoint": ep1, "cost": args.cost}
     send_udp("127.0.0.1", port1, msg1)
@@ -380,16 +401,17 @@ def cmd_interactive(args: argparse.Namespace) -> None:
     mode = getattr(args, "mode", "process")
     base_port = getattr(args, "base_port", 10001)
     interval = getattr(args, "interval", 2.0)
+    mitigation = getattr(args, "mitigation", "split-horizon")
 
     controller: Optional[NetworkLauncherController] = None
     net: Optional[Network] = None
 
     if mode == "process":
-        print(f"\nLaunching network in process mode (interval={interval}s, base_port={base_port})...")
+        print(f"\nLaunching network in process mode (interval={interval}s, base_port={base_port}, mitigation={mitigation})...")
         controller = launch_network(
             topology_file=topo,
             interval=interval,
-            mitigation="split-horizon",
+            mitigation=mitigation,
             base_port=base_port,
             mode="process",
         )
@@ -399,12 +421,12 @@ def cmd_interactive(args: argparse.Namespace) -> None:
         if tables:
             print("\n" + "\n\n".join(format_table_dict(r, tbl) for r, tbl in sorted(tables.items())))
     else:
-        print(f"\nLaunching network in simulation mode (interval={interval}s)...")
+        print(f"\nLaunching network in simulation mode (interval={interval}s, mitigation={mitigation})...")
         net = Network(
             topo,
             advertise_interval=interval,
-            split_horizon=False,
-            poison_reverse=False,
+            split_horizon=(mitigation in ("split-horizon", "poison-reverse")),
+            poison_reverse=(mitigation == "poison-reverse"),
             log=lambda msg: print(msg) if msg.startswith("[") else None,
         )
         net.start()
@@ -442,8 +464,27 @@ def cmd_interactive(args: argparse.Namespace) -> None:
                         print("\n" + "\n\n".join(net.routers[n].format_table() for n in sorted(net.routers)))
                 elif cmd == "wait":
                     if controller is not None:
-                        time.sleep(interval * 1.5)
-                        tables = controller.query_all_tables(timeout=1.0)
+                        stable_window = max(0.8, interval * 3.5)
+                        deadline = time.monotonic() + max(25.0, interval * 8.0)
+                        last_snap = None
+                        stable_since: Optional[float] = None
+                        tables = {}
+                        while time.monotonic() < deadline:
+                            tables = controller.query_all_tables(timeout=0.4)
+                            snap = tuple(
+                                (r, tuple(sorted((d, e.get("next_hop"), e.get("cost")) for d, e in tbl.items())))
+                                for r, tbl in sorted(tables.items())
+                            )
+                            now_m = time.monotonic()
+                            if snap == last_snap and tables:
+                                if stable_since is not None and (now_m - stable_since) >= stable_window:
+                                    break
+                                if stable_since is None:
+                                    stable_since = now_m
+                            else:
+                                last_snap = snap
+                                stable_since = now_m
+                            time.sleep(0.15)
                         print("Converged.")
                         if tables:
                             print("\n" + "\n\n".join(format_table_dict(r, tbl) for r, tbl in sorted(tables.items())))
@@ -456,10 +497,24 @@ def cmd_interactive(args: argparse.Namespace) -> None:
                     dst = parts[2].upper()
                     payload = " ".join(parts[3:]) if len(parts) > 3 else "Test Payload"
                     if controller is not None:
-                        controller.send_data(src, dst, payload)
-                        print(f"Sent DATA packet from {src} to {dst}: \"{payload}\"")
+                        pkt_id = controller.send_data(src, dst, payload)
+                        print(f"Sent DATA packet {pkt_id} from {src} to {dst}: \"{payload}\"")
                     elif net is not None:
-                        print(f"Sent DATA packet from {src} to {dst}: \"{payload}\"")
+                        if src not in net.routers or dst not in net.routers:
+                            print(f"Error: Unknown routers {src} or {dst}")
+                        else:
+                            pkt = DataPacket(src=src, dst=dst, packet_id=f"pkt-{src}-{int(time.time()*1000)}", hop_limit=16, payload=payload, hops=[])
+                            curr = src
+                            status = "DROPPED_UNREACHABLE"
+                            for _ in range(16):
+                                with net.routers[curr]._lock:
+                                    tbl_copy = dict(net.routers[curr].table)
+                                res = forward_data_packet(pkt, current_router=curr, routing_table=tbl_copy)
+                                status = res.status
+                                if status != "FORWARD" or res.next_hop is None:
+                                    break
+                                curr = res.next_hop
+                            print(f"DATA {status}: {' -> '.join(pkt.hops)} (payload=\"{payload}\")")
                 elif (cmd == "show" and len(parts) >= 4 and parts[1].lower() == "path") or (cmd == "path" and len(parts) >= 3):
                     if cmd == "show":
                         src, dst = parts[2].upper(), parts[3].upper()
@@ -490,10 +545,7 @@ def cmd_interactive(args: argparse.Namespace) -> None:
                         controller.set_link_cost(a, b, c)
                         print(f"Link {a}-{b} cost set to {c}.")
                     elif net is not None:
-                        net.routers[a].set_neighbor(b, c)
-                        net.routers[b].set_neighbor(a, c)
-                        net._advertise_from(a)
-                        net._advertise_from(b)
+                        net.set_link_cost(a, b, c)
                         print(f"Link {a}-{b} cost set to {c}.")
                 elif cmd == "sh" and len(parts) >= 2:
                     val = parts[1].lower() in ("on", "1", "true")
@@ -585,6 +637,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_inter.add_argument("--topology", default="topologies/default.txt", help="Path to topology")
     p_inter.add_argument("--interval", type=float, default=2.0, help="Advertisement interval")
     p_inter.add_argument("--base-port", type=int, default=10001, help="Base UDP port")
+    p_inter.add_argument("--mitigation", choices=["none", "split-horizon", "poison-reverse"], default="split-horizon", help="Loop mitigation mode")
 
     return parser
 

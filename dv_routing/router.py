@@ -65,6 +65,7 @@ class Router:
         """Add or update a direct neighbour link (link is up)."""
         now = time.time()
         with self._lock:
+            old_cost = self.neighbors.get(neighbor)
             self.neighbors[neighbor] = cost
             # Seed / refresh the one-hop route.
             current = self.table.get(neighbor)
@@ -72,6 +73,22 @@ class Router:
                 self.table[neighbor] = RouteEntry(
                     next_hop=neighbor, cost=cost, last_updated=now
                 )
+            # Propagate link-cost delta to multi-hop routes currently using this neighbour.
+            if old_cost is not None and old_cost != cost:
+                for dest, entry in list(self.table.items()):
+                    if dest in (self.name, neighbor):
+                        continue
+                    if entry.next_hop == neighbor and entry.cost < INF:
+                        new_cost = min(INF, max(1, entry.cost - old_cost + cost))
+                        if dest in self.neighbors and self.neighbors[dest] < new_cost:
+                            self.table[dest] = RouteEntry(
+                                next_hop=dest, cost=self.neighbors[dest], last_updated=now
+                            )
+                        else:
+                            new_hop = neighbor if new_cost < INF else None
+                            self.table[dest] = RouteEntry(
+                                next_hop=new_hop, cost=new_cost, last_updated=now
+                            )
 
     def remove_neighbor(self, neighbor: str) -> None:
         """Neighbour link went down — drop direct adjacency."""
@@ -169,7 +186,7 @@ class Router:
                     changed = True
                 # Same next-hop refreshed its cost (could go up after a failure).
                 elif current.next_hop == from_neighbor and candidate != current.cost:
-                    if candidate >= INF and dest in self.neighbors:
+                    if dest in self.neighbors and self.neighbors[dest] < candidate:
                         fallback_cost = self.neighbors[dest]
                         self.table[dest] = RouteEntry(
                             next_hop=dest, cost=fallback_cost, last_updated=now

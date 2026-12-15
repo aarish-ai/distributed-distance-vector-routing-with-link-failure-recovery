@@ -1,0 +1,18 @@
+# Asymmetric multi-link topology for split-horizon vs poison-reverse comparison.
+#
+#   A --1-- B --1-- C
+#   |       |       |
+#   4       5       2
+#   |       |       |
+#   +------ D ------+
+#
+ROUTER A
+ROUTER B
+ROUTER C
+ROUTER D
+
+LINK A B 1
+LINK B C 1
+LINK A D 4
+LINK B D 5
+LINK C D 2

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import socket
 import sys
 import threading
@@ -39,6 +40,10 @@ class RouterProcess:
         interval: float = 2.0,
         split_horizon: bool = False,
         poison_reverse: bool = False,
+        triggered_updates: bool = True,
+        min_triggered_interval: float = 0.0,
+        packet_loss_prob: float = 0.0,
+        packet_delay_ms: float = 0.0,
     ) -> None:
         self.name = name
         self.port = port
@@ -48,6 +53,10 @@ class RouterProcess:
         self.interval = float(interval)
         self.split_horizon = split_horizon
         self.poison_reverse = poison_reverse
+        self.triggered_updates = bool(triggered_updates)
+        self.min_triggered_interval = max(0.0, float(min_triggered_interval))
+        self.packet_loss_prob = max(0.0, min(1.0, float(packet_loss_prob)))
+        self.packet_delay_ms = max(0.0, float(packet_delay_ms))
 
         self.router = Router(name)
         self.transport = UDPTransport(host, port, on_message=self._on_udp_message)
@@ -61,6 +70,11 @@ class RouterProcess:
         self._state_lock = threading.RLock()
         self._start_time: float = 0.0
         self._pkt_seq: int = 0
+        self.advert_packets_sent: int = 0
+        self.advert_bytes_sent: int = 0
+        self._last_triggered_at: float = 0.0
+        self._pending_triggered: bool = False
+        self._pending_exclude: Optional[str] = None
 
         self.received_data: List[DataPacket] = []
         self.forward_history: List[ForwardingResult] = []
@@ -120,16 +134,71 @@ class RouterProcess:
 
     def set_link_cost(self, neighbor: str, cost: int) -> None:
         """Updates direct link cost for neighbor and triggers advertisement broadcast."""
+        if cost <= 0:
+            return
         with self._state_lock:
             self.neighbor_costs[neighbor] = cost
             if neighbor not in self._dropped_links:
                 self.router.set_neighbor(neighbor, cost)
 
-        self._broadcast_advertisement()
+        self._trigger_advertisement()
 
     def get_table_snapshot(self) -> dict:
         """Returns thread-safe snapshot of router's distance-vector table."""
         return self.router.snapshot()
+
+    def _process_and_forward_data(self, pkt: DataPacket) -> ForwardingResult:
+        """Evaluates forwarding table safely, drops on downed egress links, and sends UDP DATA."""
+        with self.router._lock:
+            table_copy = dict(self.router.table)
+
+        result = forward_data_packet(
+            pkt,
+            current_router=self.name,
+            routing_table=table_copy,
+        )
+
+        if result.status == "FORWARD":
+            next_hop = result.next_hop
+            with self._state_lock:
+                dropped = next_hop in self._dropped_links
+            if next_hop is None or next_hop not in self.neighbor_ports or dropped:
+                result = ForwardingResult(
+                    status="DROPPED_UNREACHABLE",
+                    packet=pkt,
+                    next_hop=None,
+                    reason=f"Egress link {self.name}-{next_hop} is down",
+                )
+                with self._state_lock:
+                    self.forward_history.append(result)
+                return result
+
+            with self._state_lock:
+                self.forward_history.append(result)
+            dest_port = self.neighbor_ports[next_hop]
+            msg = {
+                "type": MSG_TYPE_DATA,
+                "sender": self.name,
+                "packet": pkt.to_dict(),
+                **pkt.to_dict(),
+            }
+            try:
+                self.transport.send_json(self.host, dest_port, msg)
+            except Exception:
+                pass
+            return result
+
+        with self._state_lock:
+            self.forward_history.append(result)
+            if result.status == "DELIVERED":
+                self.received_data.append(pkt)
+
+        if result.status == "DELIVERED" and self.on_data_received:
+            try:
+                self.on_data_received(pkt, result)
+            except Exception:
+                pass
+        return result
 
     def send_data(
         self,
@@ -153,43 +222,18 @@ class RouterProcess:
             payload=payload,
             hops=[],
         )
-
-        result = forward_data_packet(
-            pkt,
-            current_router=self.name,
-            routing_table=self.router.table,
-        )
-
-        with self._state_lock:
-            self.forward_history.append(result)
-
-        if result.status == "FORWARD":
-            next_hop = result.next_hop
-            with self._state_lock:
-                dropped = next_hop in self._dropped_links
-            if next_hop is not None and next_hop in self.neighbor_ports and not dropped:
-                dest_port = self.neighbor_ports[next_hop]
-                msg = {
-                    "type": MSG_TYPE_DATA,
-                    "sender": self.name,
-                    "packet": pkt.to_dict(),
-                    **pkt.to_dict(),
-                }
-                self.transport.send_json(self.host, dest_port, msg)
-        elif result.status == "DELIVERED":
-            with self._state_lock:
-                self.received_data.append(pkt)
-            if self.on_data_received:
-                try:
-                    self.on_data_received(pkt, result)
-                except Exception:
-                    pass
-
+        self._process_and_forward_data(pkt)
         return pkt
 
     def _on_udp_message(self, data: dict, addr: Tuple[str, int]) -> None:
         """Callback invoked by UDPTransport on receiving a datagram."""
         msg_type = data.get("type")
+
+        if msg_type in (MSG_TYPE_ADVERT, MSG_TYPE_DATA):
+            if self.packet_loss_prob > 0.0 and random.random() < self.packet_loss_prob:
+                return
+            if self.packet_delay_ms > 0.0:
+                time.sleep(self.packet_delay_ms / 1000.0)
 
         if msg_type == MSG_TYPE_ADVERT:
             sender = data.get("sender")
@@ -214,7 +258,7 @@ class RouterProcess:
 
             changed = self.router.update_from_advertisement(sender, vector)
             if changed or was_down:
-                self._broadcast_advertisement(exclude=sender)
+                self._trigger_advertisement(exclude=sender)
 
         elif msg_type == MSG_TYPE_DATA:
             incoming_sender = data.get("sender")
@@ -237,36 +281,7 @@ class RouterProcess:
                 if pkt.hops and pkt.hops[-1] in self._dropped_links:
                     return
 
-            result = forward_data_packet(
-                pkt,
-                current_router=self.name,
-                routing_table=self.router.table,
-            )
-
-            with self._state_lock:
-                self.forward_history.append(result)
-
-            if result.status == "FORWARD":
-                next_hop = result.next_hop
-                with self._state_lock:
-                    dropped = next_hop in self._dropped_links
-                if next_hop is not None and next_hop in self.neighbor_ports and not dropped:
-                    dest_port = self.neighbor_ports[next_hop]
-                    msg = {
-                        "type": MSG_TYPE_DATA,
-                        "sender": self.name,
-                        "packet": pkt.to_dict(),
-                        **pkt.to_dict(),
-                    }
-                    self.transport.send_json(self.host, dest_port, msg)
-            elif result.status == "DELIVERED":
-                with self._state_lock:
-                    self.received_data.append(pkt)
-                if self.on_data_received:
-                    try:
-                        self.on_data_received(pkt, result)
-                    except Exception:
-                        pass
+            self._process_and_forward_data(pkt)
 
         elif msg_type == MSG_TYPE_CONTROL:
             action = (data.get("action") or data.get("command") or "").upper()
@@ -280,17 +295,24 @@ class RouterProcess:
                     self.restore_link_to(nbr)
             elif action == "SET_COST":
                 nbr = data.get("neighbor") or data.get("target") or data.get("endpoint")
-                cost = int(data.get("cost", 1))
-                if nbr:
+                try:
+                    cost = int(data.get("cost", 1))
+                except (TypeError, ValueError):
+                    cost = 0
+                if nbr and cost > 0:
                     self.set_link_cost(nbr, cost)
             elif action == "QUERY_TABLE":
                 with self._state_lock:
                     dropped = list(self._dropped_links)
+                    adv_cnt = self.advert_packets_sent
+                    adv_bytes = self.advert_bytes_sent
                 resp = {
                     "type": "TABLE_RESPONSE",
                     "router": self.name,
                     "table": self.get_table_snapshot(),
                     "dropped_links": dropped,
+                    "advert_count": adv_cnt,
+                    "advert_bytes": adv_bytes,
                 }
                 self.transport.send_json(addr[0], addr[1], resp)
             elif action in ("QUERY_DATA", "QUERY_RECEIVED"):
@@ -314,6 +336,28 @@ class RouterProcess:
             elif action == "STOP":
                 threading.Thread(target=self.stop, daemon=True).start()
 
+    def _trigger_advertisement(self, exclude: Optional[str] = None) -> None:
+        """Broadcasts a triggered update immediately or coalesces it if rate-limited."""
+        if not self.triggered_updates:
+            return
+        now = time.monotonic()
+        with self._state_lock:
+            if (
+                self.min_triggered_interval > 0.0
+                and self._last_triggered_at > 0.0
+                and (now - self._last_triggered_at) < self.min_triggered_interval
+            ):
+                if not self._pending_triggered:
+                    self._pending_exclude = exclude
+                elif self._pending_exclude != exclude:
+                    self._pending_exclude = None
+                self._pending_triggered = True
+                return
+            self._last_triggered_at = now
+            self._pending_triggered = False
+            self._pending_exclude = None
+        self._broadcast_advertisement(exclude=exclude)
+
     def _broadcast_advertisement(self, exclude: Optional[str] = None) -> None:
         """Sends DV advertisement to all non-dropped neighbors."""
         with self._state_lock:
@@ -333,21 +377,23 @@ class RouterProcess:
                 "sender": self.name,
                 "vector": vector,
             }
+            payload_len = len(json.dumps(msg).encode("utf-8"))
             try:
                 self.transport.send_json(self.host, port, msg)
+                with self._state_lock:
+                    self.advert_packets_sent += 1
+                    self.advert_bytes_sent += payload_len
             except Exception:
                 pass
 
     def _is_neighbor_active(self, nbr: str) -> bool:
-        """Checks if routes through nbr or direct adjacency are currently active."""
+        """Checks if routes forwarding through nbr or direct adjacency are currently active."""
         with self.router._lock:
             if nbr in self.router.neighbors:
                 return True
             for dest, entry in self.router.table.items():
                 if dest != self.name and entry.next_hop == nbr and entry.cost < INF:
                     return True
-            if nbr in self.router.table and self.router.table[nbr].cost < INF:
-                return True
         return False
 
     def _timer_loop(self) -> None:
@@ -372,7 +418,23 @@ class RouterProcess:
                         changed = self.router.invalidate_via(nbr)
                         self.router.remove_neighbor(nbr)
                         if changed:
-                            self._broadcast_advertisement(exclude=nbr)
+                            self._trigger_advertisement(exclude=nbr)
+
+            # Flush rate-limited triggered update once cooldown expires
+            flush_exclude: Optional[str] = None
+            should_flush = False
+            with self._state_lock:
+                if (
+                    self._pending_triggered
+                    and (time.monotonic() - self._last_triggered_at) >= self.min_triggered_interval
+                ):
+                    should_flush = True
+                    flush_exclude = self._pending_exclude
+                    self._pending_triggered = False
+                    self._pending_exclude = None
+                    self._last_triggered_at = time.monotonic()
+            if should_flush:
+                self._broadcast_advertisement(exclude=flush_exclude)
 
             # Periodic advertisement
             if (now - last_advert) >= self.interval:
@@ -392,6 +454,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--interval", type=float, default=2.0, help="Periodic advertisement interval in seconds")
     parser.add_argument("--split-horizon", action="store_true", help="Enable split horizon")
     parser.add_argument("--poison-reverse", action="store_true", help="Enable poison reverse")
+    parser.add_argument("--no-triggered-updates", action="store_true", help="Disable triggered updates (periodic only)")
+    parser.add_argument(
+        "--min-triggered-interval",
+        type=float,
+        default=0.0,
+        help="Minimum interval in seconds between triggered updates (rate limit)",
+    )
+    parser.add_argument("--packet-loss", type=float, default=0.0, help="Synthetic incoming packet loss probability (0.0-1.0)")
+    parser.add_argument("--packet-delay-ms", type=float, default=0.0, help="Synthetic incoming packet delay in ms")
     return parser.parse_args()
 
 
@@ -409,6 +480,10 @@ def main() -> None:
         interval=args.interval,
         split_horizon=args.split_horizon,
         poison_reverse=args.poison_reverse,
+        triggered_updates=not args.no_triggered_updates,
+        min_triggered_interval=args.min_triggered_interval,
+        packet_loss_prob=args.packet_loss,
+        packet_delay_ms=args.packet_delay_ms,
     )
     rp.start()
     print(f"Router {args.name} daemon running on {args.host}:{args.port}")

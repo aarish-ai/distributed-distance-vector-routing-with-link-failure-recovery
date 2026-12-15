@@ -125,3 +125,23 @@ def test_malformed_packets_do_not_crash_listener():
 
     finally:
         t.close()
+
+
+def test_duplicate_port_binding_rejected_on_windows():
+    """Binding a second UDPTransport to an already-bound port must fail cleanly on Windows."""
+    import sys
+
+    if sys.platform != "win32":
+        pytest.skip("Windows SO_EXCLUSIVEADDRUSE check")
+
+    port = get_free_port()
+    t1 = UDPTransport("127.0.0.1", port, lambda p, a: None)
+    t2 = UDPTransport("127.0.0.1", port, lambda p, a: None)
+    t1.start()
+    try:
+        with pytest.raises(OSError):
+            t2.start()
+    finally:
+        t2.close()
+        t1.close()
+

@@ -247,6 +247,7 @@ class Network:
                 return
             cost = self.topology.links[edge]
             self.live_links[edge] = cost
+            self.topology.links[edge] = cost
             self.routers[a].set_neighbor(b, cost)
             self.routers[b].set_neighbor(a, cost)
 
@@ -262,6 +263,7 @@ class Network:
                 self.log("warn", f"Link {a}-{b} is not live.")
                 return
             self.live_links[edge] = cost
+            self.topology.links[edge] = cost
             self.routers[a].set_neighbor(b, cost)
             self.routers[b].set_neighbor(a, cost)
 

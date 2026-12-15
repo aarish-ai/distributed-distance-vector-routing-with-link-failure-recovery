@@ -340,3 +340,124 @@ def test_interactive_session_sim_mode():
     assert "Path: A -> B (cost=1) | Total cost: 1" in res.stdout
     assert "Goodbye." in res.stdout
 
+
+def test_tables_and_show_path_handle_inf_string_without_typeerror():
+    """cli.py tables and show path must handle 'INF' string costs cleanly without TypeError."""
+    base_port = 19340
+    cti_topo = str(TOPOLOGIES_DIR / "count_to_infinity.txt")
+    controller = launch_network(
+        topology_file=cti_topo,
+        interval=0.12,
+        mitigation="poison-reverse",
+        base_port=base_port,
+        mode="process",
+    )
+    try:
+        assert wait_for(
+            lambda: (
+                len(controller.query_all_tables(timeout=0.3)) == 3
+                and (tbl := controller.query_table("A", timeout=0.3)) is not None
+                and tbl.get("C", {}).get("cost") == 2
+            ),
+            timeout=4.0,
+        )
+        controller.fail_link("B", "C")
+        assert wait_for(
+            lambda: (
+                (tbl := controller.query_table("A", timeout=0.3)) is not None
+                and tbl.get("C", {}).get("cost") in (INF, "INF")
+            ),
+            timeout=4.0,
+        )
+
+        res_tbl = subprocess.run(
+            [sys.executable, "cli.py", "tables", "--base-port", str(base_port)],
+            capture_output=True,
+            text=True,
+        )
+        assert res_tbl.returncode == 0, res_tbl.stderr
+        assert "INF" in res_tbl.stdout
+
+        res_path = subprocess.run(
+            [sys.executable, "cli.py", "show", "path", "A", "C", "--base-port", str(base_port)],
+            capture_output=True,
+            text=True,
+        )
+        assert res_path.returncode == 0, res_path.stderr
+        assert "unreachable" in res_path.stdout.lower() or "INF" in res_path.stdout
+    finally:
+        controller.stop()
+
+
+def test_cli_subcommands_resolve_non_alpha_router_names():
+    """Subcommands link-fail and send must discover non-A-based router names like X, Y, Z."""
+    base_port = 19350
+    tri_topo = str(TOPOLOGIES_DIR / "triangle.txt")
+    controller = launch_network(
+        topology_file=tri_topo,
+        interval=0.12,
+        mitigation="split-horizon",
+        base_port=base_port,
+        mode="process",
+    )
+    try:
+        assert wait_for(
+            lambda: (
+                len(controller.query_all_tables(timeout=0.3)) == 3
+                and (tbl := controller.query_table("X", timeout=0.3)) is not None
+                and tbl.get("Z", {}).get("cost") == 3
+            ),
+            timeout=4.0,
+        )
+        res_fail = subprocess.run(
+            [
+                sys.executable, "cli.py", "link-fail",
+                "--endpoint1", "X", "--endpoint2", "Z",
+                "--base-port", str(base_port),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert res_fail.returncode == 0
+        res_send = subprocess.run(
+            [
+                sys.executable, "cli.py", "send",
+                "--src", "X", "--dst", "Z", "--payload", "HiZ",
+                "--base-port", str(base_port),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert res_send.returncode == 0
+        assert wait_for(
+            lambda: any(
+                p.get("payload") == "HiZ"
+                for p in (controller.query_data("Z", timeout=0.3) or {}).get("received", [])
+            ),
+            timeout=3.0,
+        )
+    finally:
+        controller.stop()
+
+
+def test_interactive_sim_mode_send_and_cost():
+    """Interactive sim mode must forward DATA packets on 'send' and propagate 'cost' via Network."""
+    commands = "\n".join([
+        "send A D HelloSim",
+        "cost A-B 10",
+        "wait",
+        "path A B",
+        "quit",
+    ]) + "\n"
+    res = subprocess.run(
+        [sys.executable, "cli.py", "interactive", "--mode", "sim", "--interval", "0.1"],
+        input=commands,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    assert "DELIVERED" in res.stdout
+    assert "A -> B -> E -> D" in res.stdout
+    assert "Path: A -> F (cost=4) -> E (cost=5) -> B (cost=7) | Total cost: 7" in res.stdout
+
+

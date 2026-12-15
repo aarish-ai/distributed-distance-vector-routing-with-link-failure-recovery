@@ -1,0 +1,16 @@
+trial,mode,convergence_time_sec,udp_advert_packets,udp_advert_bytes,delivery_ratio
+1,periodic_only,0.8345,42,3482,1.0
+1,triggered_unthrottled,0.0033,45,3732,1.0
+1,triggered_rate_limited,0.3769,44,3673,1.0
+2,periodic_only,0.8458,42,3543,1.0
+2,triggered_unthrottled,0.0019,48,4154,1.0
+2,triggered_rate_limited,0.3666,44,3639,1.0
+3,periodic_only,0.836,42,3619,1.0
+3,triggered_unthrottled,0.0013,48,4100,1.0
+3,triggered_rate_limited,0.3684,44,3762,1.0
+4,periodic_only,0.8354,42,3489,1.0
+4,triggered_unthrottled,0.0014,48,4127,1.0
+4,triggered_rate_limited,0.4168,44,3780,1.0
+5,periodic_only,0.8361,42,3593,1.0
+5,triggered_unthrottled,0.0025,49,4182,1.0
+5,triggered_rate_limited,0.3683,44,3691,1.0

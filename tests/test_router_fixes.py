@@ -61,3 +61,54 @@ def test_route_entry_is_reachable():
 
     entry_inf = RouteEntry(next_hop="B", cost=INF)
     assert entry_inf.is_reachable() is False
+
+
+def test_direct_link_fallback_on_finite_cost_increase():
+    """When an indirect path degrades to a finite cost worse than direct link, fall back to direct."""
+    r = Router("X")
+    r.set_neighbor("Y", 1)
+    r.set_neighbor("Z", 4)
+    r.update_from_advertisement("Y", {"Z": 2})
+    assert r.table["Z"].next_hop == "Y"
+    assert r.table["Z"].cost == 3
+
+    changed = r.update_from_advertisement("Y", {"Z": 10})
+    assert changed is True
+    assert r.table["Z"].next_hop == "Z"
+    assert r.table["Z"].cost == 4
+
+
+def test_set_neighbor_cost_increase_updates_dependent_routes():
+    """Updating a neighbor link cost must propagate to multi-hop routes forwarding via that neighbor."""
+    r = Router("A")
+    r.set_neighbor("B", 1)
+    r.update_from_advertisement("B", {"C": 1})
+    assert r.table["C"].next_hop == "B"
+    assert r.table["C"].cost == 2
+
+    r.set_neighbor("B", 5)
+    assert r.table["B"].cost == 5
+    assert r.table["C"].next_hop == "B"
+    assert r.table["C"].cost == 6
+
+
+def test_network_set_link_cost_persists_across_restore():
+    """Network.set_link_cost must persist across fail_link and restore_link."""
+    from dv_routing.network import Network
+    from dv_routing.topology import Topology
+
+    topo = Topology(routers=["A", "B"], links={frozenset(("A", "B")): 1})
+    net = Network(topo, advertise_interval=0.05, log=lambda _m: None)
+    net.start()
+    try:
+        net.wait_until_converged(stable_for=0.15, timeout=3.0)
+        net.set_link_cost("A", "B", 5)
+        net.fail_link("A", "B")
+        net.restore_link("A", "B")
+        net.wait_until_converged(stable_for=0.15, timeout=3.0)
+        assert net.route_cost("A", "B") == 5
+        assert net.snapshot()["links"][0]["cost"] == 5
+    finally:
+        net.stop()
+
+

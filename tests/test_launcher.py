@@ -217,3 +217,57 @@ def test_launcher_cli_help():
     assert "--interval" in proc.stdout
     assert "--mitigation" in proc.stdout
     assert "--base-port" in proc.stdout
+
+
+def test_send_data_generates_unique_packet_ids():
+    """Back-to-back controller.send_data calls must produce distinct packet IDs."""
+    controller = launch_network(
+        topology_file=TRIANGLE_TOPO,
+        interval=0.15,
+        mitigation="split-horizon",
+        base_port=19250,
+        mode="thread",
+    )
+    try:
+        assert wait_for(
+            lambda: (
+                (tbl := controller.query_table("X", timeout=0.3)) is not None
+                and tbl.get("Z", {}).get("cost") == 3
+            ),
+            timeout=3.0,
+        )
+        id1 = controller.send_data("X", "Z", "p1")
+        id2 = controller.send_data("X", "Z", "p2")
+        assert isinstance(id1, str) and isinstance(id2, str)
+        assert id1 != id2
+    finally:
+        controller.stop()
+
+
+def test_controller_query_control_stats_reports_udp_packets_and_bytes():
+    """Controller.query_control_stats returns live UDP ADVERT packet and byte counts."""
+    controller = launch_network(
+        topology_file=TRIANGLE_TOPO,
+        interval=0.15,
+        mitigation="split-horizon",
+        base_port=19260,
+        mode="thread",
+        triggered_updates=True,
+        min_triggered_interval=0.05,
+    )
+    try:
+        assert wait_for(
+            lambda: (
+                (tbl := controller.query_table("X", timeout=0.3)) is not None
+                and tbl.get("Z", {}).get("cost") == 3
+            ),
+            timeout=3.0,
+        )
+        stats = controller.query_control_stats(timeout=0.5)
+        assert stats["total_packets"] > 0
+        assert stats["total_bytes"] > 0
+        assert set(stats["per_router"].keys()) == {"X", "Y", "Z"}
+    finally:
+        controller.stop()
+
+

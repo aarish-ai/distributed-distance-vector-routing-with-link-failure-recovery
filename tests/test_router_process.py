@@ -291,3 +291,161 @@ def test_router_process_cli_help():
     assert "--port" in res.stdout
     assert "--neighbors" in res.stdout
     assert "--costs" in res.stdout
+
+
+def test_redundant_link_failure_does_not_keep_neighbor_active():
+    """Failing a direct link while an indirect route exists must mark that neighbor inactive."""
+    rp_x = RouterProcess(
+        "X",
+        port=19161,
+        neighbor_ports={"Y": 19162, "Z": 19163},
+        neighbor_costs={"Y": 1, "Z": 4},
+        interval=0.1,
+    )
+    rp_y = RouterProcess(
+        "Y",
+        port=19162,
+        neighbor_ports={"X": 19161, "Z": 19163},
+        neighbor_costs={"X": 1, "Z": 2},
+        interval=0.1,
+    )
+    rp_z = RouterProcess(
+        "Z",
+        port=19163,
+        neighbor_ports={"X": 19161, "Y": 19162},
+        neighbor_costs={"X": 4, "Y": 2},
+        interval=0.1,
+    )
+    rp_x.start()
+    rp_y.start()
+    rp_z.start()
+    try:
+        assert wait_for(
+            lambda: rp_x.get_table_snapshot().get("Z", {}).get("cost") == 3,
+            timeout=2.0,
+        )
+        rp_x.fail_link_to("Z")
+        rp_z.fail_link_to("X")
+        assert wait_for(
+            lambda: "Z" not in rp_x.router.neighbors,
+            timeout=1.5,
+        )
+        assert rp_x._is_neighbor_active("Z") is False
+    finally:
+        rp_x.stop()
+        rp_y.stop()
+        rp_z.stop()
+
+
+def test_set_cost_rejects_non_positive_cost():
+    """SET_COST control datagrams with cost <= 0 must be ignored."""
+    rp_a = RouterProcess(
+        "A",
+        port=19171,
+        neighbor_ports={"B": 19172},
+        neighbor_costs={"B": 3},
+        interval=0.15,
+    )
+    rp_a.start()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.sendto(
+            json.dumps({"type": MSG_TYPE_CONTROL, "action": "SET_COST", "neighbor": "B", "cost": 0}).encode("utf-8"),
+            ("127.0.0.1", 19171),
+        )
+        sock.sendto(
+            json.dumps({"type": MSG_TYPE_CONTROL, "action": "SET_COST", "neighbor": "B", "cost": -5}).encode("utf-8"),
+            ("127.0.0.1", 19171),
+        )
+        time.sleep(0.2)
+        assert rp_a.neighbor_costs["B"] == 3
+    finally:
+        sock.close()
+        rp_a.stop()
+
+
+def test_dropped_egress_link_does_not_record_forward_status():
+    """Sending DATA onto an immediately dropped link must record DROPPED_UNREACHABLE, not FORWARD."""
+    rp_a = RouterProcess(
+        "A",
+        port=19181,
+        neighbor_ports={"B": 19182},
+        neighbor_costs={"B": 1},
+        interval=0.2,
+    )
+    rp_a.start()
+    try:
+        rp_a.fail_link_to("B")
+        rp_a.send_data("B", "should-drop")
+        assert rp_a.forward_history[-1].status != "FORWARD"
+    finally:
+        rp_a.stop()
+
+
+def test_triggered_updates_disabled_uses_periodic_only():
+    """With triggered_updates=False, table changes do not trigger immediate ADVERT bursts."""
+    rp_a = RouterProcess(
+        "A",
+        port=19191,
+        neighbor_ports={"B": 19192},
+        neighbor_costs={"B": 1},
+        interval=2.0,
+        triggered_updates=False,
+    )
+    rp_a.start()
+    try:
+        time.sleep(0.05)
+        before = rp_a.advert_packets_sent
+        rp_a._on_udp_message({"type": "ADVERT", "sender": "B", "vector": {"B": 0, "C": 1}}, ("127.0.0.1", 19192))
+        assert rp_a.get_table_snapshot()["C"]["cost"] == 2
+        assert rp_a.advert_packets_sent == before
+    finally:
+        rp_a.stop()
+
+
+def test_triggered_updates_rate_limiting_throttles_bursts():
+    """With min_triggered_interval > 0, rapid triggers coalesce into rate-limited broadcasts."""
+    rp_a = RouterProcess(
+        "A",
+        port=19193,
+        neighbor_ports={"B": 19194},
+        neighbor_costs={"B": 1},
+        interval=5.0,
+        triggered_updates=True,
+        min_triggered_interval=0.35,
+    )
+    rp_a.start()
+    try:
+        time.sleep(0.05)
+        base = rp_a.advert_packets_sent
+        for _ in range(5):
+            rp_a._trigger_advertisement()
+        # First burst triggers at most 1 immediate broadcast; remaining are throttled
+        assert rp_a.advert_packets_sent - base <= 1
+        # Pending coalesced update flushes after cooldown
+        assert wait_for(lambda: rp_a.advert_packets_sent - base >= 2, timeout=1.0)
+        assert rp_a.advert_packets_sent - base == 2
+    finally:
+        rp_a.stop()
+
+
+def test_synthetic_packet_loss_drops_adverts():
+    """With packet_loss_prob=1.0, incoming ADVERTs are dropped while CONTROL still works."""
+    rp_a = RouterProcess(
+        "A",
+        port=19195,
+        neighbor_ports={"B": 19196},
+        neighbor_costs={"B": 1},
+        interval=0.2,
+        packet_loss_prob=1.0,
+        packet_delay_ms=0.0,
+    )
+    rp_a.start()
+    try:
+        rp_a._on_udp_message({"type": "ADVERT", "sender": "B", "vector": {"B": 0, "C": 1}}, ("127.0.0.1", 19196))
+        assert "C" not in rp_a.get_table_snapshot()
+    finally:
+        rp_a.stop()
+
+
+

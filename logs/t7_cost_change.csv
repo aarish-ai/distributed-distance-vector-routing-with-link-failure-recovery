@@ -1,2 +1,6 @@
 trial,old_cost,new_cost,old_route,new_route,adaptation_time_sec
-1,2,6,A->B->C,A->B->C,0.3014
+1,2,6,A->B->C,A->B->C,0.1528
+2,2,6,A->B->C,A->B->C,0.1526
+3,2,6,A->B->C,A->B->C,0.1532
+4,2,6,A->B->C,A->B->C,0.1539
+5,2,6,A->B->C,A->B->C,0.1528

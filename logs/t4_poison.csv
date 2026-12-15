@@ -1,4 +1,16 @@
 trial,step,time_offset_sec,cost_a_to_c,cost_b_to_c,loop_stopped
 1,0,0.0,2,1,False
 1,1,0.0,2,INF,False
-1,2,0.021,INF,INF,True
+1,2,0.051,INF,INF,True
+2,0,0.0,2,1,False
+2,1,0.0,2,INF,False
+2,2,0.05,INF,INF,True
+3,0,0.0,2,1,False
+3,1,0.0,2,INF,False
+3,2,0.051,INF,INF,True
+4,0,0.0,2,1,False
+4,1,0.0,2,INF,False
+4,2,0.051,INF,INF,True
+5,0,0.0,2,1,False
+5,1,0.0,2,INF,False
+5,2,0.051,INF,INF,True

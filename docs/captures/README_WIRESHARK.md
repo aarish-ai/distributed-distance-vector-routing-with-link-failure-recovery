@@ -25,7 +25,7 @@ This 60-second teammate guide details how to capture loopback UDP control traffi
    - *Expected:* Wireshark isolates datagram traffic exchanged between the 6 virtual router processes.
 
 3. **Launch the Multi-Process Network**
-   - In a terminal in the project root directory (`d:/Misc Coding/CN Project`), execute:
+   - In a terminal in the project root directory (`d:\Projects\Unii\CN Project`), execute:
      ```bash
      python -m dv_routing.launcher --topology topologies/default.txt --interval 2.0
      ```
