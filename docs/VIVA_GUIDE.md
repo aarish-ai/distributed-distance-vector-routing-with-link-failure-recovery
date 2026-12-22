@@ -3,128 +3,168 @@
 > **Course:** EE 347 — Computer Networks (BSAI-2, Fall 2026) · **Group 5**  
 > **Team:** Muhammad Nouman Shakeel (546177) · Aarish Muhammad (542859) · Muhammad Ebrahim Imran (544119)  
 >
-> **How to use this guide:** It starts from absolute zero and builds up to the full design, code walkthrough, benchmark results, and demo commands. Keep it open beside the code—every Python file in the project also has line-by-line beginner comments matching the terminology here. At the end, practice the **28 tiered viva questions (Easy → Medium → Complex)**.
+> **How to use this guide:** Imagine you know *zero* networking. Every concept below is explained **first** like 6 friends passing notes in a room (plain English, no jargon), and **then** mapped to what our code actually does. Read it once like a story, laugh at the slightly cheesy jokes, and you'll walk into the viva able to *visualize* every single packet.  
+> At the end: **28 tiered viva questions (Easy → Medium → Complex)**.
 
 ---
 
 ## Part 0 — The 60-Second Pitch (Memorise This)
 
-> "Our project implements a **distributed Distance-Vector routing network** with **6 autonomous virtual routers (A–F)**. Each router runs as its own **operating-system process** and exchanges JSON messages over **IPv4 loopback UDP sockets** (`127.0.0.1`, ports `10001–10006`). No router knows the full topology; each only sends its **distance vector** to its direct neighbours and runs the **Bellman-Ford** equation to pick the cheapest next hop. When a link fails, routers detect **silence** (3 missed intervals = 6 s at `interval=2.0 s`), invalidate affected routes to `INF = 16`, and reroute around the failure (e.g., `A→B` switches from direct cost `1` to `A–F–E–B` cost `7`). We also demonstrate **count-to-infinity**, mitigate it with **Split Horizon** and **Poison Reverse**, forward simulated application `DATA` packets with hop limits, add bonus extensions (**rate-limited triggered updates**, **synthetic loss/delay**, **asymmetric topology**), verify everything with **73 automated tests**, **T1–T10 benchmarks (5 trials each)**, a **CLI**, a **live WebSocket visualiser**, and a **Wireshark capture** (698 UDP `ADVERT` frames)."
+**In plain English (like explaining it to your mom):**
+> "Imagine 6 friends named A, B, C, D, E, and F sitting in a room. Nobody has the full map of the room—each friend can only talk to the people sitting right next to them. Every 2 seconds, each friend yells to their neighbours: *'Here is how far I think everyone is from me!'* Using those guesses, everyone figures out the cheapest person to hand a message to. If two friends stop talking (a broken link), after 6 seconds of awkward silence the other friend assumes the connection is dead and finds a detour. We also show what happens when two friends accidentally fool each other in a silly loop (*count-to-infinity*), and how we stop them."
+
+**The viva-ready version:**
+> "Our project simulates a **decentralized Distance-Vector routing network** of **6 autonomous routers (A–F)**, each running as its own **OS process** and exchanging JSON messages over **IPv4 loopback UDP sockets** (`127.0.0.1`, ports `10001–10006`). Routers share distance vectors only with direct neighbours and run **Bellman-Ford** to compute shortest paths. When a link fails, routers detect **silence** (`3 × interval = 6 s` at `interval=2.0 s`), mark affected routes `INF = 16`, and reroute (e.g., `A→B` switches from direct cost `1` to `A–F–E–B` cost `7`). We demonstrate **count-to-infinity**, mitigate it with **Split Horizon** and **Poison Reverse**, forward `DATA` packets with hop limits, implement bonus features (**rate-limited triggered updates**, **synthetic loss/delay**, **asymmetric topology**), and verify everything with **73 tests**, **T1–T10 benchmarks (5 trials each)**, a **CLI**, a **live WebSocket visualiser**, and a **Wireshark capture** (698 UDP `ADVERT` frames)."
 
 ---
 
-## Part 1 — Fundamentals from Scratch
+## Part 0.5 — The Complete Feature List (Everything Our Project Actually Does)
 
-### 1.1 What is routing, and what is a router?
-A **router** receives a packet and decides *which neighbour to hand it to next* so it moves closer to its destination. That decision is **routing**. Each router stores a **routing table** mapping every known destination to:
-- **`next_hop`** — the immediate neighbour to forward the packet to.
-- **`cost`** — the total estimated cost of reaching that destination.
-- **`last_updated`** — timestamp of when the row was last updated/refreshed.
+Before reading *how* anything works, here is **every single feature** we built—in plain English, with zero code needed:
+
+- **6 Independent Routers (`A–F`):** Six separate mini-programs running side-by-side on your laptop (`127.0.0.1`, ports `10001–10006`). No central boss computes routes.
+- **Sticky-Note Routing Tables:** Each router tracks every destination, who to hand packets to next (`next_hop`), total cost, and when it last heard an update. `INF = 16` means "unreachable."
+- **Bellman-Ford Route Learning:** Every router figures out shortest paths purely from its direct neighbours' cost guesses.
+- **Periodic Heartbeats (every `2.0 s` default):** Routers send their tables on a timer so neighbours know the link is still alive.
+- **Triggered Updates (on by default):** When a table changes, the router shouts immediately instead of waiting for the timer.
+- **Silence-Based Failure Detection (`3 × interval = 6.0 s`):** If a neighbour goes quiet for 3 missed intervals, routes through that neighbour are marked `INF = 16`.
+- **Link Failure & Recovery *Without* Deleting Links:** Failing a link makes both ends drop each other's packets (`_dropped_links`); restoring removes the block and lets the protocol rediscover the direct path on its own.
+- **Runtime Link-Cost Changes:** You can change any link's cost (e.g., `B–C: 1 → 5`) while the network is live and watch costs ripple across routers.
+- **Loop Prevention Toggles:** Switch between `none` (shows count-to-infinity), `split-horizon`, and `poison-reverse`.
+- **Real `DATA` Packet Forwarding + TTL:** Send actual user messages (`"hello"`) hop-by-hop across UDP with a `hop_limit` countdown that drops packets at `0`.
+- **Hop-by-Hop Path Tracer (`show path A D`):** Walks each router's table one hop at a time to show the live path.
+- **CLI + Interactive Viva Prompt (`cli.py`):** Run one-shot commands or stay in an interactive shell.
+- **Live Web Visualiser (`web/server.py`):** Draws the network in real time in a browser over WebSocket (`/ws`) by passively polling the 6 routers.
+- **Reproducible Demos & 5-Trial Benchmarks (`T1–T10`):** Generates CSV logs (`logs/`) and graphs (`docs/graphs/`), plus a real Wireshark capture (`docs/captures/control_overhead.pcapng`).
+- **Bonus 1 — Rate-Limited Triggered Updates:** Coalesces rapid bursts of changes using `min_triggered_interval` (`T9`).
+- **Bonus 2 — Synthetic Packet Loss & Delay:** Randomly drops or delays incoming `ADVERT`/`DATA` packets to mimic messy real-world links (`--packet-loss`, `--packet-delay-ms`).
+- **Bonus 3 — Asymmetric Multi-Link Topology:** Extra 4-router map (`topologies/asymmetric.txt`) tested in `T10`.
+
+---
+
+## Part 1 — The Basics, With Zero Jargon
+
+### 1.1 What is a router? What is a routing table?
+- **In plain English:** A router is a **post-office worker** holding a sticky note. When a letter arrives for `D`, the worker doesn't draw a map—they just look at their sticky note: *"For `D`, hand it to `B` (total effort: 4)."*
+- **What the code calls it:** `RouteEntry(next_hop, cost, last_updated)` stored inside `Router.table` in `dv_routing/router.py`.
 
 ### 1.2 What is a link cost?
-Every link has a positive integer **cost** (weight)—representing delay, distance, or expense. A router prefers the path with the **lowest total cost** (not necessarily the fewest hops).
+- **In plain English:** It's the "annoyance score" of walking from one friend to the next. Cost `1` = sitting right next to them. Cost `4` = they're across the room and you have to climb over chairs. Everyone prefers the **smallest total score**, not necessarily the fewest friends in between.
+- **What the code does:** Every `LINK` in `topologies/*.txt` is a positive integer cost.
 
-### 1.3 Distance-Vector vs. Link-State Routing
-| Feature | Link-State (e.g., OSPF) | **Distance-Vector (this project; e.g., RIP)** |
+### 1.3 Distance-Vector vs. Link-State (the two ways friends navigate)
+| Question | Link-State (e.g., OSPF) | **Distance-Vector (our project; e.g., RIP)** |
 |---|---|---|
-| What is shared | Each router floods *its own direct links* to the whole network | Each router tells **only direct neighbours** its *routing table* |
-| Who knows the full map? | Every router | **Nobody** ("routing by rumour") |
-| Algorithm | Dijkstra's shortest path | **Distributed Bellman-Ford** |
-| Control overhead | Higher initial flooding, faster convergence | Simpler & lightweight, smaller state |
-| Classic weakness | Higher CPU/memory | Slow convergence, **count-to-infinity** |
+| Plain English | Everyone sends a copy of their local map to the *entire room*, so everyone builds the full map. | Nobody sees the whole room. Everyone just whispers their sticky note to their *direct neighbours*. ("Routing by rumour.") |
+| Algorithm | Dijkstra (big global map) | **Bellman-Ford** (local guesses) |
+| Downside | More memory & thinking | Slower to hear bad news; can fall into **count-to-infinity** gossip loops |
 
-### 1.4 The Bellman-Ford Equation
-When router $x$ receives an advertisement from direct neighbour $v$ claiming it can reach destination $y$ at cost $D_v(y)$:
+> *Joke: Distance-Vector routing is basically university group-chat gossip. Nobody knows who actually cancelled the class, everyone just trusts the person sitting next to them.*
 
+### 1.4 The Bellman-Ford Equation — One Sentence!
 $$D_x(y) = \min_{v \in \text{neighbours}(x)} \{\, c(x, v) + D_v(y) \,\}$$
 
-In plain English: *"My cost to reach $y$ via neighbour $v$ is my direct link cost to $v$, plus whatever $v$ says its cost to $y$ is."*  
-In code (`dv_routing/router.py`, `Router.update_from_advertisement`):
-```python
-candidate = link_cost + adv_cost
-```
+- **In plain English:** *"To reach `D`, my cost through neighbour `B` is: (how hard it is to reach `B`) + (how hard `B` says it is to reach `D`). If that's smaller than my current plan, I copy it!"*
+- **Example:** `A` knows `A–B` costs `1`. `B` yells: *"I can reach `D` in `3`!"* `A` adds `1 + 3 = 4`. Done.
+- **In code (`dv_routing/router.py`):** `candidate = link_cost + adv_cost`.
 
-### 1.5 Core Vocabulary
-- **Distance Vector (DV) / `ADVERT`:** A dictionary `{destination: cost}` sent to direct neighbours.
-- **Convergence:** When every router's table stops changing and agrees on shortest paths.
-- **`INF = 16` (Infinity):** Any cost `>= 16` means **unreachable** (classic RIP convention; small so count-to-infinity finishes quickly).
-- **Periodic update:** Every router broadcasts its vector every `interval` seconds (default `2.0 s`).
-- **Triggered update:** Broadcast immediately when a routing table changes (much faster convergence, slightly more traffic).
-- **Rate-limited triggered update (Bonus):** Coalesces bursts of table changes inside `min_triggered_interval` so updates don't flood the network.
-- **Hop limit (TTL):** A counter carried inside every `DATA` packet, decremented by 1 at each hop. If it hits `0`, the packet is dropped so it cannot loop forever.
-- **Silence timeout:** If no `ADVERT` arrives from a neighbour for `3 × interval` (`6.0 s` by default), that neighbour is treated as dead.
+### 1.5 Core Vocabulary Translated to Normal Human Words
+| Jargon | Plain-English One-Liner |
+|---|---|
+| **Distance Vector (`ADVERT`)** | A friend's sticky note sent to neighbours: *"Here's my cost to everyone."* |
+| **Convergence** | Everyone has stopped scribbling on their sticky notes because every path is now settled. |
+| **`INF = 16` (Infinity)** | Code word for *"Yeah, bro, that guy is basically on Mars—unreachable."* (RIP uses 16 too, so demos don't take all semester.) |
+| **Periodic update** | Yelling your sticky note every `interval` seconds (default `2.0 s`), even if nothing changed—it also proves you're still alive. |
+| **Triggered update** | Yelling **immediately** when something changes, instead of waiting for the 2-second timer. |
+| **Rate-limited triggered update** | Yelling immediately, *but* taking a quick breath (`min_triggered_interval`) so you don't scream 10 times in a row. (Bonus!) |
+| **Hop limit (TTL)** | A stamp on a parcel that counts down (`16 → 15 → ... → 0`) at each person. At `0`, they throw it in the bin so a lost parcel can't be passed around forever. |
+| **Silence timeout** | Ghosting rule: if a neighbour doesn't text you for **`3 × interval` (`6.0 s`)**, you assume they're gone and cross out routes going through them. |
 
-### 1.6 Networking Building Blocks Used
-- **UDP (`SOCK_DGRAM`):** Connectionless, no handshake, no retransmission overhead. Ideal for routing updates because the next periodic update naturally replaces a lost one (real RIP also uses UDP, port 520).
-- **IPv4 Loopback (`127.0.0.1`) & Ports (`10001–10006`):** All 6 routers live on one computer, each listening on its own UDP port (`A=10001, B=10002, ..., F=10006`).
-- **JSON over UTF-8:** Human-readable wire format, easy to inspect directly in Wireshark.
-- **Processes vs. Threads:** Each router is its own OS process (`multiprocessing` with `spawn`). Inside each process, two threads run concurrently: a **UDP listener thread** and a **timer thread**, sharing the routing table safely via a `threading.RLock`.
+### 1.6 The Networking Tools (Translated)
+- **UDP (`SOCK_DGRAM`):** Sending a postcard instead of making a phone call. No "hello, are you there?" handshake, no "did you get it?" receipt. Fast and cheap—and if one `ADVERT` postcard gets lost, another one shows up 2 seconds later anyway. *(Real RIP uses UDP port 520.)*
+- **Loopback (`127.0.0.1`) & Ports (`10001–10006`):** All 6 friends live inside the **same laptop** (`127.0.0.1` = "me, myself, and I"), each sitting at their own numbered mailbox (`A=10001`, `B=10002`, …, `F=10006`).
+- **JSON:** Plain readable text messages like `{"sender": "A", "vector": {"A": 0, "B": 1}}`. Bigger than compact binary, but when you open Wireshark at 2 AM before a viva, you'll be very glad you can actually read it.
+- **Processes vs. Threads:** Each router (`A–F`) is its own separate mini-program (**OS process**, launched via `multiprocessing`). Inside each router, **two workers (threads)** run at the same time:
+  1. **Ear thread (UDP listener):** Waits for incoming postcards.
+  2. **Watch thread (timer loop):** Checks the clock for 6-second silences and 2-second broadcasts.
+  They share the same sticky note safely using a lock (`threading.RLock`) so they don't scribble over each other.
 
----
-
-## Part 2 — Worked Examples by Hand (Great for Whiteboard Questions)
-
-### 2.1 Normal Convergence (`A —1— B —1— C`)
-1. **Bootstrap:** `A` knows `{A:0, B:1}`, `B` knows `{A:1, B:0, C:1}`, `C` knows `{B:1, C:0}`.
-2. **`B` advertises to `A`:** `{A:0, B:0, C:1}`. `A` computes `c(A,B) + D_B(C) = 1 + 1 = 2` → installs `C via B (cost 2)`.
-3. **`B` advertises to `C`:** `C` learns `A via B (cost 2)`. Network is now **converged**.
-
-### 2.2 Count-to-Infinity (Link `B–C` Fails, No Mitigation)
-1. `B` detects `C` is gone → sets `B→C = INF (16)`.
-2. Before `A` hears the bad news, `A` still advertises `C: 2`.
-3. `B` thinks: *"A can reach C in 2, plus my link to A (1) = 3!"* → `B` installs `C via A (cost 3)`. **Bug:** `A`'s route actually goes *back through B* (a 2-node routing loop!).
-4. `A` receives `B`'s `C: 3` and updates `A→C` to `4`. `B` updates to `5`.
-5. Costs bounce upward (`2 → 3 → 4 → 5 → ... → 16 = INF`) until both finally realize `C` is unreachable.
-
-### 2.3 How Split Horizon and Poison Reverse Break the Loop
-- **Split Horizon:** Never advertise a route back to the neighbour you learned it from. (`A` learned `C` via `B`, so `A` *omits* `C` when advertising to `B`.)
-- **Poison Reverse:** *Explicitly* advertise that route back with cost `INF = 16` ("do not use me to reach `C`"). Slightly larger packet, faster/more explicit loop cancellation.
-- **Important caveat:** Both techniques completely eliminate **2-node loops**, *not* all 3+ node loops!
+> *Joke: Two threads editing the same routing table without a lock is like two chefs trying to flip the same pancake at the same time. Someone's going home hungry.*
 
 ---
 
-## Part 3 — Project Architecture
+## Part 2 — Watch It Happen in Your Head (Step-by-Step Story)
+
+### 2.1 How the Network Learns (`A —1— B —1— C`)
+1. **Wake up:** `A` only knows itself (`0`) and `B` (`1`). `B` knows `A` (`1`), itself (`0`), `C` (`1`). `C` knows `B` (`1`) and itself (`0`).
+2. **`B` speaks to `A`:** *"Hey `A`, my sticky note says `{A:0, B:0, C:1}`."*  
+   `A` checks `C`: *"Link to `B` (1) + `B`'s cost to `C` (1) = `2`. I didn't know `C`—writing down `C via B, cost 2`!"*
+3. **`B` speaks to `C`:** Same thing! `C` writes down `A via B, cost 2`.
+4. **Everyone knows everyone.** That's **convergence**.
+
+### 2.2 What Goes Wrong When `B–C` Breaks (Count-to-Infinity)
+Now someone cuts the hallway between `B` and `C`:
+1. `B` waits 6 seconds. *Silence from `C`.* `B` says: *"Welp, `C` is gone (`INF = 16`)."*
+2. **`A` does NOT hear silence!** `A` is talking to **`B`**, and `B` is still alive and texting `A` every 2 seconds!
+3. Before `B` can warn `A`, **`A` sends its old sticky note to `B`**: *"Good news, `B`! I can reach `C` in `2`!"*
+4. `B` has no global map—it trusts `A`: *"Oh nice! I'll go to `C` through `A`! Cost `2 + 1 = 3`!"*  
+   **The tragic comedy:** `A`'s route to `C` was *going right back through `B`!* They're now pointing at each other like the Spider-Man meme.
+5. `B` tells `A`: *"I reach `C` in `3`."* → `A` updates to `4`.  
+   `A` tells `B`: *"I reach `C` in `4`."* → `B` updates to `5`.
+6. They count up `2 → 3 → 4 → 5 → ... → 16 (INF)` until both finally give up and realize `C` is unreachable.
+
+> *Joke: Count-to-infinity is when you ask your friend where the party is, they say "I'm following you," and you both end up driving until the gas light (`INF = 16`) turns on.*
+
+### 2.3 The Two Fixes (And Why Neither Is Magic)
+- **Split Horizon:** *"Don't tell someone about a route you learned FROM them."*  
+  So `A` learned `C` from `B` → when `A` sends its sticky note to `B`, it simply **leaves `C` off the list**.
+- **Poison Reverse:** *"Actually, DO mention `C`—just lie and say your cost is `INF = 16`."*  
+  So `A` tells `B`: *"Don't even think about using me to get to `C`!"* (Slightly bigger message, cancels the bad route faster and more explicitly.)
+- **Catch:** Both stop **2-person loops** (`A ↔ B`). With 3+ routers in a ring, a fancier loop can still sneak in (real-world networks fix that with hold-down timers, BGP path-vector lists, or OSPF link-state).
+
+---
+
+## Part 3 — Who Talks to Whom (Architecture Visualized)
 
 ```text
-  You (terminal) ──► cli.py ──────────────────┐
-                     (send / link-fail / ...) │ UDP CONTROL
-                                              ▼
-                                      ┌──────────────────────────┐
-                                      │ 6 Router Processes (A–F) │
-                                      │ 127.0.0.1 : 10001–10006  │
-                                      │  ADVERT ◄──► ADVERT      │
-                                      │  DATA   ───► hop-by-hop  │
-                                      └──────────────────────────┘
-                                              ▲
-  Browser UI ──────► web/server.py ───────────┘ UDP QUERY_TABLE / CONTROL
-                     (FastAPI + WebSocket)
+  YOU (typing commands) ──► cli.py ───────────────────┐
+                            "drop link A–B!"          │ UDP CONTROL postcard
+                            "send hello A→D!"         ▼
+                                              ┌──────────────────────────┐
+                                              │  6 Router People (A–F)   │
+                                              │  127.0.0.1 : 10001–10006 │
+                                              │   ADVERT ◄──► ADVERT     │
+                                              │   DATA   ───► hop-by-hop │
+                                              └──────────────────────────┘
+                                                      ▲
+  YOUR BROWSER ───────────► web/server.py ────────────┘ UDP QUERY_TABLE postcard
+                            (just watches & draws!)
 ```
-*All 6 router processes are launched deterministically by `dv_routing/launcher.py`.*
+*Who wakes everyone up and assigns seats `10001–10006`? `dv_routing/launcher.py`!*
 
-### 3.1 The Three UDP Message Types (`dv_routing/udp_transport.py`)
-| `type` | Purpose | Example Payload |
+### 3.1 The Three Kinds of Postcard (`dv_routing/udp_transport.py`)
+| Type | Who sends it to whom | What it actually says in plain English |
 |---|---|---|
-| `ADVERT` | Routing update between direct neighbours | `{"type":"ADVERT","sender":"A","vector":{"A":0,"B":1,...}}` |
-| `DATA` | Simulated application packet forwarded hop-by-hop | `{"type":"DATA","sender":"A","packet":{"src":"A","dst":"D","packet_id":"pkt-A-1","hop_limit":16,"payload":"...","hops":[...]}}` |
-| `CONTROL` | Operator commands & queries (CLI / Web / Launcher) | `action`: `DROP_LINK`, `RESTORE_LINK`, `SET_COST`, `QUERY_TABLE`, `QUERY_DATA`, `STOP` |
+| **`ADVERT`** | Router → direct neighbour | *"Here's my latest sticky note: `{A:0, B:1, ...}`"* |
+| **`DATA`** | Router → `next_hop` toward `dst` | *"Please pass this parcel `'hello'` from `A` to `D`. `hop_limit` left: `15`. Already visited: `['A']`."* |
+| **`CONTROL`** | CLI / Web / Launcher → Router | *"Operator orders: `DROP_LINK`, `RESTORE_LINK`, `SET_COST`, `QUERY_TABLE`, `QUERY_DATA`, or `STOP`."* |
 
-### 3.2 Module-by-Module Map
-| File | What It Does | Key Details |
+### 3.2 What Each File Does (Plain English First → Code Name)
+| File | Plain English Role | Key Code Pieces |
 |---|---|---|
-| `dv_routing/router.py` | **Pure routing brain** (no sockets) | `INF=16`, `RouteEntry`, Bellman-Ford (`update_from_advertisement`), direct-link fallback, cost-delta propagation (`set_neighbor`), `invalidate_via`, Split Horizon / Poison Reverse (`build_advertisement`), `snapshot` / `fingerprint` |
-| `dv_routing/udp_transport.py` | Thin IPv4 UDP socket wrapper | Background listener thread, JSON encode/decode, `SO_EXCLUSIVEADDRUSE` on Windows (prevents silent dual binds), suppresses `SIO_UDP_CONNRESET` |
-| `dv_routing/forwarding.py` | Data-plane forwarding engine | `DataPacket`, `ForwardingResult`, `forward_data_packet()` returning `DELIVERED`, `FORWARD`, `DROPPED_HOP_LIMIT`, or `DROPPED_UNREACHABLE` |
-| `dv_routing/router_process.py` | **One autonomous router daemon** | Combines `Router` + `UDPTransport` + `_timer_loop` thread; silence check (`3×interval`), `_dropped_links`, triggered updates with rate limiting, synthetic packet loss/delay, `CONTROL` handlers |
-| `dv_routing/launcher.py` | Multi-process spawner & controller | `NetworkLauncherController` spawns child processes via `multiprocessing.get_context("spawn")`, assigns ports `10001+` in sorted router order |
-| `dv_routing/network.py` | In-process threaded simulator | Each router is a thread with a `queue.Queue` inbox (no sockets); used as fast simulator & fallback |
-| `dv_routing/topology.py` | Parses topology text files | Validates no self-loops, positive costs, declared routers |
-| `cli.py` | Command-line tool & interactive REPL | Section 8 commands (`send`, `link-fail`, `link-restore`, `link-cost`, `show path`, `tables`, `interactive`); auto-discovers live routers via UDP |
-| `web/server.py`, `web/static/*` | Live browser visualiser (FastAPI + WebSocket) | Observes external UDP routers if running (takes precedence over fallback simulator); relative API URLs; pushes live state over `/ws` |
-| `demos/*.py` | Demos & evaluation benchmark suite | `run_failure_recovery.py`, `run_count_to_infinity.py`, `run_evaluation_suite.py` (`T1–T10`, 5 trials) |
-| `tests/` | Automated test suite | **73 tests** across 9 test files (`pytest`) |
+| `dv_routing/router.py` | **The brain.** Doesn't know what Wi-Fi or UDP even is—just does the sticky-note math. | `INF=16`, `RouteEntry`, `update_from_advertisement`, `set_neighbor`, `invalidate_via`, `build_advertisement`, `snapshot`, `fingerprint` |
+| `dv_routing/udp_transport.py` | **The mailbox.** Opens a UDP port, listens for JSON postcards in the background, and drops them in the brain's inbox. | `UDPTransport`, `SO_EXCLUSIVEADDRUSE`, `SIO_UDP_CONNRESET` |
+| `dv_routing/forwarding.py` | **The parcel clerk.** Decides: deliver here, hand to `next_hop`, or throw it out (`DROPPED_HOP_LIMIT` / `DROPPED_UNREACHABLE`). | `DataPacket`, `ForwardingResult`, `forward_data_packet` |
+| `dv_routing/router_process.py` | **One full living router.** Combines the brain + mailbox + wristwatch (timers), handles silence detection, blocked links, triggered updates, and fake loss/delay. | `RouterProcess`, `_on_udp_message`, `_timer_loop`, `_dropped_links`, `_trigger_advertisement` |
+| `dv_routing/launcher.py` | **The event organizer.** Reads the room map, gives each router a port (`10001+`), spawns 6 separate OS processes, and gives Python a remote control. | `NetworkLauncherController`, `multiprocessing.get_context("spawn")` |
+| `dv_routing/network.py` | **The stunt double (in-process simulator).** Same brain, but all 6 routers live as threads inside one Python script using `queue.Queue` inboxes—no real sockets. Fast for tests & fallback. | `Network` |
+| `dv_routing/topology.py` | **The map reader.** Reads `ROUTER` and `LINK` lines and rejects silly mistakes (self-loops, negative costs, mystery routers). | `Topology` |
+| `cli.py` | **Your walkie-talkie.** Lets you type commands (`send`, `link-fail`, `link-restore`, `link-cost`, `show path`, `tables`, `interactive`) that turn into UDP `CONTROL` postcards. | `discover_routers`, `trace_path` |
+| `web/server.py` + `web/static/*` | **The TV scoreboard.** Watches the live routers via `QUERY_TABLE` and pushes updates over a WebSocket (`/ws`) to the browser. Never cheats by computing routes itself! | FastAPI app, relative API URLs |
+| `demos/*.py` | **The lab experiments.** Scripted demos and the 5-trial benchmark runner that creates the CSVs in `logs/`. | `run_failure_recovery.py`, `run_count_to_infinity.py`, `run_evaluation_suite.py` |
+| `tests/` | **The referee.** 73 automated tests making sure nothing is broken. | `pytest` (9 test files) |
 
-### 3.3 Topologies (`topologies/*.txt`)
-**Default 6-router mesh (`default.txt`):**
+### 3.3 The Room Map — Default 6-Router Mesh (`topologies/default.txt`)
 ```text
    A ----1---- B ----1---- C
    |           |           |
@@ -132,236 +172,282 @@ candidate = link_cost + adv_cost
    |           |           |
    F ----1---- E ----1---- D
 ```
-- Links: `A–B (1)`, `B–C (1)`, `C–D (3)`, `D–E (1)`, `E–F (1)`, `F–A (4)`, `B–E (2)`.
-- When `A–B` fails, the alternate path `A–F–E–B` costs `4 + 1 + 2 = 7`.
-
-Other topologies:
-- `count_to_infinity.txt`: 3-router line `A —1— B —1— C`.
-- `triangle.txt`: `X–Y (1)`, `Y–Z (2)`, `Z–X (4)`.
-- `asymmetric.txt` (Bonus): `A–B (1)`, `B–C (1)`, `A–D (4)`, `B–D (5)`, `C–D (2)`.
-
----
-
-## Part 4 — Deep Dive: How the Code Actually Works
-
-### 4.1 `Router` (`dv_routing/router.py`)
-- **`self.neighbors`:** Only currently *up* direct links (`{neighbor: cost}`).
-- **`self.table`:** `{dest: RouteEntry(next_hop, cost, last_updated)}`. Always contains `self` at cost `0`.
-- **`set_neighbor(neighbor, cost)`:** Adds/updates a direct link and seeds its 1-hop route. If the cost changed, it also propagates the cost delta (`entry.cost - old_cost + cost`) to multi-hop routes currently using `neighbor`, falling back to a direct link if cheaper.
-- **`update_from_advertisement(from_neighbor, advertisement)`:**
-  - Ignores advertisements from neighbours not in `self.neighbors`.
-  - Computes `candidate = INF` if `adv_cost >= INF`, else `min(INF, link_cost + adv_cost)`.
-  - Installs if `dest` is new (and reachable), if `candidate < current.cost`, **or** if `current.next_hop == from_neighbor` (we *must* believe bad news from our current next hop!).
-  - **Direct-link fallback:** If the incumbent next hop's cost got worse, check if we have a cheaper *direct* physical link to `dest` and fall back to it instead of marking it unreachable.
-  - Updates `last_updated` even when cost is unchanged (keepalive).
-- **`invalidate_via(dead_neighbor)`:** Sets `cost = INF` on every route whose `next_hop` was `dead_neighbor`.
-- **`build_advertisement(to_neighbor, split_horizon, poison_reverse)`:** Builds the neighbour-specific distance vector, omitting routes (Split Horizon) or sending `INF` (Poison Reverse) when `entry.next_hop == to_neighbor`.
-- **`fingerprint()`:** Sorted immutable tuple of `(dest, next_hop, cost)` used to detect convergence.
-
-### 4.2 `RouterProcess` (`dv_routing/router_process.py`)
-Two background threads share state guarded by `_state_lock` (and `router._lock`):
-1. **UDP Listener Thread** → calls `_on_udp_message(data, addr)`:
-   - Applies optional synthetic `packet_loss_prob` and `packet_delay_ms` to `ADVERT` and `DATA`.
-   - For **`ADVERT`**: ignores if sender is in `_dropped_links`; updates `_last_heard[sender]`; if sender was previously down, restores its direct link cost (**recovery**); runs Bellman-Ford; triggers an immediate update (excluding sender) if table changed or link just came back.
-   - For **`DATA`**: ignores if sender or previous hop is dropped; passes to `_process_and_forward_data`.
-   - For **`CONTROL`**: executes `DROP_LINK`, `RESTORE_LINK`, `SET_COST` (validated `> 0`), `QUERY_TABLE` (returns table, dropped links, advert counts/bytes), `QUERY_DATA`, `STOP`.
-2. **Timer Thread (`_timer_loop`)** — wakes every `min(interval / 4, 0.05)` seconds:
-   - **Silence check:** if `now - last_heard >= 3 × interval` and neighbour is still active → `invalidate_via(nbr)`, `remove_neighbor(nbr)`, trigger update.
-   - **Flush rate-limited triggered update** once `min_triggered_interval` cooldown expires.
-   - **Periodic advertisement** every `interval` seconds.
-
-**How link failure is simulated without deleting topology edges:** Both endpoints add each other to `_dropped_links`. Incoming and outgoing packets across that edge are silently dropped, so the link fails *naturally* via silence timeout (`3 × interval`), and restoring it simply removes the entry from `_dropped_links`.
-
-### 4.3 `DATA` Forwarding (`dv_routing/forwarding.py`)
-`forward_data_packet()` runs at every hop:
-1. Append `current_router` to `packet.hops`.
-2. If `current_router == packet.dst` → return `DELIVERED`.
-3. If `packet.hop_limit <= 1` → set `hop_limit = 0`, return `DROPPED_HOP_LIMIT`.
-4. Decrement `packet.hop_limit -= 1`.
-5. Look up `packet.dst` in `routing_table`; if missing or unreachable → return `DROPPED_UNREACHABLE`.
-6. Otherwise return `FORWARD` with `next_hop = entry.next_hop`.
-
-`RouterProcess._process_and_forward_data()` copies the routing table under `router._lock`, calls `forward_data_packet`, and verifies the egress link isn't in `_dropped_links` (otherwise logs `DROPPED_UNREACHABLE`) before sending the UDP datagram to the next hop.
-
-### 4.4 Subtle Bugs Fixed During Development (Good Talking Points!)
-- **Direct-link amnesia:** Previously, when an indirect route degraded, routers could mark a direct neighbour unreachable instead of falling back to the physical link cost.
-- **Windows `SO_REUSEADDR` collision:** On Windows, `SO_REUSEADDR` allows two UDP sockets to bind the same port silently; switched to `SO_EXCLUSIVEADDRUSE`.
-- **Windows UDP `ConnectionResetError` in discovery:** Probing closed ports asynchronously raises `WSAECONNRESET`; `discover_routers()` now `continue`s instead of aborting, and `SIO_UDP_CONNRESET` is disabled on listener sockets.
-- **WebSocket event-loop bug:** Worker threads called async broadcast without the main event loop; fixed by capturing `_main_loop = asyncio.get_running_loop()` on startup.
+- Notice the shortcut: **`A–B` costs only `1`**.
+- When `A–B` is blocked, **`A` has to take the scenic route**: `A → F (4) → E (1) → B (2)` = total cost **`7`**.
+- Other maps in `topologies/`:
+  - `count_to_infinity.txt`: `A —1— B —1— C` (the classic loop demo).
+  - `triangle.txt`: `X–Y (1)`, `Y–Z (2)`, `Z–X (4)`.
+  - `asymmetric.txt` *(Bonus)*: `A–B (1)`, `B–C (1)`, `A–D (4)`, `B–D (5)`, `C–D (2)`.
 
 ---
 
-## Part 5 — Benchmark Results (`T1–T10`, 5 Trials Each) & Wireshark
+## Part 4 — What Is Going Where & What Is Blocking What? (Every Scenario Visualized)
 
-Run with `python demos/run_evaluation_suite.py --trials 5` → outputs CSVs in `logs/` and charts in `docs/graphs/`.
+Forget the code for a minute—here are **6 moving pictures** of exactly what travels where across the whole project.
 
-| Test | Scenario | Key Result (from `REPORT.md`) |
+### 4.1 Startup: Who Wakes Up & Who Speaks First?
+```text
+launcher.py
+  ├── spawns A (port 10001)  ──┐
+  ├── spawns B (port 10002)    │  Each router immediately sends its
+  ├── spawns C (port 10003)    ├─ initial ADVERT ONLY to its direct
+  ├── spawns D (port 10004)    │  neighbours (never to non-neighbours!)
+  ├── spawns E (port 10005)    │
+  └── spawns F (port 10006)  ──┘
+```
+*Nobody knows the whole map at `t=0`. After a few rounds of neighbours passing sticky notes back and forth, every router knows how to reach everyone else.*
+
+### 4.2 Link Failure (`A–B`): What Is Blocking What?
+```text
+YOU run: python cli.py link-fail --endpoint1 A --endpoint2 B
+   │
+   ├──► UDP CONTROL (DROP_LINK "B") ──► A adds B to its blocklist (_dropped_links)
+   └──► UDP CONTROL (DROP_LINK "A") ──► B adds A to its blocklist (_dropped_links)
+
+WHAT IS BLOCKED:    A  ──X──  B   (BOTH ADVERT and DATA between A and B are dropped!)
+WHAT IS NOT BLOCKED: A–F, F–E, E–D, D–C, C–B, B–E all keep talking normally!
+
+t = 0–6 s:   A and B keep trying, get silence; any DATA sent across A–B is dropped (DROPPED_UNREACHABLE).
+t ≈ 6 s:     Silence timeout (3 × 2 s) fires on BOTH A and B → both mark routes via each other as INF (16).
+t ≈ 6 s+:    Triggered ADVERTs spread around the healthy ring (A–F–E–B).
+Result:      A now reaches B via F → E → B (cost 4 + 1 + 2 = 7).
+On restore:  Blocklist cleared → first ADVERT crosses A–B → direct link (cost 1) wins again!
+```
+
+### 4.3 Runtime Cost Change (`B–C: 1 → 5`): How the Ripple Moves
+```text
+YOU run: python cli.py link-cost --endpoint1 B --endpoint2 C --cost 5
+   ├──► B and C both update their direct link cost from 1 to 5
+   ├──► B updates every multi-hop route going through C by +4
+   └──► B immediately triggers an ADVERT → A hears C is now 6 (1+5), still cheaper than A–B–E–D–C (7), so A stays on B!
+```
+
+### 4.4 `DATA` Parcel Journey (`A` → `D`, payload `"hello"`)
+```text
+A creates parcel (hop_limit=16, hops=[])
+  └─► A adds 'A', decrements to 15, looks up D→next_hop=B ──UDP DATA──► B (10002)
+        └─► B adds 'B', decrements to 14, looks up D→next_hop=E ──UDP DATA──► E (10005)
+              └─► E adds 'E', decrements to 13, looks up D→next_hop=D ──UDP DATA──► D (10004)
+                    └─► D adds 'D' → "That's me!" → DELIVERED
+```
+*If a link along the way is blocked → `DROPPED_UNREACHABLE`. If `hop_limit` hits `0` → `DROPPED_HOP_LIMIT`.*
+
+### 4.5 Bonus Features: Where They Sit in the Flow
+- **Synthetic packet loss / delay:** Happens right at the **front door of the receiving router** before it reads an incoming `ADVERT` or `DATA` postcard (`packet_loss_prob` flips a coin to drop it; `packet_delay_ms` makes it wait briefly).
+- **Rate-limited triggered updates:** Sits at the **front door of the sending router**—if a table change happens too soon after the last triggered broadcast (`< min_triggered_interval`), it holds back and sends one combined postcard when the cooldown ends.
+- **Asymmetric topology (`asymmetric.txt`):** Just a different 4-router room map (`A–B 1, B–C 1, A–D 4, B–D 5, C–D 2`) fed into the exact same system (`T10`).
+
+### 4.6 Web Visualiser: Who Decides vs. Who Only Watches?
+```text
+Browser ◄──WebSocket /ws── web/server.py ──UDP QUERY_TABLE──► A, B, C, D, E, F
+                                         ◄─TABLE_RESPONSE──
+```
+*When the 6 router processes are running, `web/server.py` is **100% passive**—it just peeks at everyone's sticky notes and draws them. It only runs the in-process stunt double (`network.py`) if no real UDP routers are found or you switch modes manually.*
+
+---
+
+## Part 5 — How the Code Does It (Plain English First → Code Name)
+
+### 5.1 When a Router Receives an `ADVERT` Postcard (`router.py`)
+1. **What happens:** Neighbour `B` tells `A`: *"Here's my cost to every destination."* `A` checks each row:
+   - *First check:* Is `B` even an active neighbour right now? If the link is down, ignore the postcard.
+   - *Math:* `candidate = link_cost(A, B) + B's advertised cost` (capped at `INF = 16`).
+   - *Rule 1 (new friend):* Never heard of this destination before (and it's reachable)? Add it!
+   - *Rule 2 (cheaper shortcut):* Is `candidate < current.cost`? Switch to the cheaper path!
+   - *Rule 3 (believe bad news):* Are we **currently going through `B`** to reach this destination, and `B`'s cost changed (even if it got *worse* or `INF`)? Update it! *(If you ignore bad news from your own guide, you'll follow a cliff forever.)*
+   - *Safety net (direct-link fallback):* If the path got worse, check if we have a live **direct wire** to that destination that's cheaper—if yes, use the direct wire instead of forgetting it exists!
+   - *Keepalive:* Same cost from same `next_hop`? Just refresh `last_updated`.
+2. **Where in code:** `Router.update_from_advertisement()` inside `dv_routing/router.py`, protected by `self._lock` (`RLock`). Returns `True` if any row changed so the caller knows whether to yell a triggered update.
+
+### 5.2 Silence Detection & Blocked Links (`router_process.py`)
+- **What happens:** `DROP_LINK` / `RESTORE_LINK` add or remove neighbours from `_dropped_links`. Meanwhile, the watch thread checks every `≤ 50 ms` whether any neighbour has been silent for `3 × interval` seconds.
+- **Where in code:** `RouterProcess._on_udp_message()` handles `CONTROL`, `_timer_loop()` runs the silence check and calls `router.invalidate_via(nbr)` + `router.remove_neighbor(nbr)` + `_trigger_advertisement(exclude=nbr)`.
+
+### 5.3 Triggered Updates & Rate Limiting (`router_process.py`)
+- **What happens:** On a table change, yell immediately—unless you just yelled within `min_triggered_interval`, in which case set a sticky note (`_pending_triggered = True`) and let the watch thread send one combined update once the cooldown ends.
+- **Where in code:** `RouterProcess._trigger_advertisement()` and the flush block inside `_timer_loop()`.
+
+### 5.4 Four Real Bugs We Actually Fixed (Great Viva Stories!)
+- **Direct-link amnesia:** If an indirect route broke, a router could forget it had a working direct wire to that neighbour. Fixed by checking `self.neighbors[dest]` as a fallback.
+- **Windows `SO_REUSEADDR` stealth collision:** On Windows, two routers could accidentally bind the *same* UDP port silently. Switched to `SO_EXCLUSIVEADDRUSE`.
+- **Windows UDP `ConnectionResetError`:** Pinging a closed port throws `WSAECONNRESET` asynchronously on Windows. We disabled `SIO_UDP_CONNRESET` and made `discover_routers()` `continue` instead of quitting.
+- **WebSocket thread crash:** Background threads tried to push async browser updates without the main event loop. Fixed by saving `_main_loop = asyncio.get_running_loop()` on startup.
+
+---
+
+## Part 6 — What Our Experiments Actually Proved (`T1–T10`, 5 Trials Each)
+
+Run `python demos/run_evaluation_suite.py --trials 5` → saves CSVs in `logs/` and plots in `docs/graphs/`.
+
+| Test | What we did in plain English | What happened (verified from `REPORT.md`) |
 |---|---|---|
-| **T1** | Baseline convergence (`default.txt`, `0.25 s`, PR) | Median **`0.1556 s`**, `delivery_ratio = 1.0`, mean `89.4` msgs (`8,314.2 B`) |
-| **T2** | Fail & restore link `A–B` | `A→B` cost `1` → **`7`** (`A–F–E–B`) in `0.3040 s`; restored to `1` in `0.1531 s` |
-| **T3** | Count-to-infinity (no mitigation, `A–B–C`) | Escalated `2 → 3 → 5/6 → 10 → 14 → 16 (INF)` in `0.443 s` |
-| **T4** | Poison Reverse (`A–B–C`) | Stopped loop in 1 step (`0.051 s`) |
-| **T5** | Split Horizon (`A–B–C`) | Stopped loop in 1 step (`0.051 s`) |
-| **T6** | Interval sweep (`1.0 s`, `2.0 s`, `5.0 s`) | Median `0.2554 s` / `0.2076 s` / `0.2080 s` (~60 msgs) |
-| **T7** | Runtime link cost change (`B–C: 1 → 5`) | `A→C` updated `2 → 6` in `0.1528 s` (still cheaper than alt `7`) |
-| **T8** | Repeated transient failures (5 cycles × 5 trials) | **`25/25`** cycles reconverged cleanly (median `1.2043 s`) |
-| **T9 (Bonus)** | Real UDP Periodic vs. Triggered vs. Rate-Limited (`interval=0.8 s`, `rate_limit=0.35 s`) | Periodic: `0.8360 s` (`42.0` pkts) · Triggered: **`0.0019 s`** (`47.6` pkts, ~440× faster!) · Rate-limited: `0.3684 s` (`44.0` pkts) |
-| **T10 (Bonus)** | Asymmetric topology (`asymmetric.txt`, split `B–C`) | `A→C = 6` (`A–D–C`): PR `0.2021 s` (`88.2` msgs), SH `0.2024 s` (`88.2` msgs), none `0.2225 s` (`101.2` msgs) |
+| **T1** | Turned on the 6-router mesh and timed how long until sticky notes settled (`interval=0.25 s`, PR) | Converged in **`0.1556 s`** median, `100%` delivery, mean `89.4` msgs (`8,314.2 B`) |
+| **T2** | Cut `A–B`, waited, then healed `A–B` | `A→B` cost jumped `1 → 7` (`A–F–E–B`) in **`0.3040 s`**, then snapped back to `1` in **`0.1531 s`** |
+| **T3** | Cut `B–C` on `A–B–C` with **no protection** | Classic circus: costs climbed `2 → 3 → 5/6 → 10 → 14 → 16 (INF)` in `0.443 s` |
+| **T4** | Same cut, with **Poison Reverse** | Stopped dead in **1 step (`0.051 s`)** |
+| **T5** | Same cut, with **Split Horizon** | Stopped dead in **1 step (`0.051 s`)** |
+| **T6** | Tested `interval = 1.0 s`, `2.0 s`, `5.0 s` | Median `0.2554 s` / `0.2076 s` / `0.2080 s` (~60 msgs) |
+| **T7** | Raised cost of `B–C` from `1` to `5` while running | `A→C` rose `2 → 6` in `0.1528 s` (still cheaper than the `A–B–E–D–C = 7` detour!) |
+| **T8** | Flapped a link down/up **5 times** across 5 trials | **`25/25`** cycles recovered cleanly (median `1.2043 s`) |
+| **T9 (Bonus)** | Compared Periodic vs. Triggered vs. Rate-Limited over **real UDP** (`interval=0.8 s`, `rate_limit=0.35 s`) | Periodic: `0.8360 s` (`42.0` pkts) · Triggered: **`0.0019 s`** (`47.6` pkts, **~440× faster!**) · Rate-limited: `0.3684 s` (`44.0` pkts) |
+| **T10 (Bonus)** | Asymmetric map (`asymmetric.txt`), broke `B–C` | `A→C = 6` (`A–D–C`): PR `0.2021 s` (`88.2` msgs), SH `0.2024 s` (`88.2` msgs), none `0.2225 s` (`101.2` msgs) |
 
 **Wireshark Capture (`docs/captures/control_overhead.pcapng`):**
-- Filter: `udp.port >= 10001 and udp.port <= 10006` on `Npcap Loopback Adapter`.
-- **698** valid UTF-8 JSON `ADVERT` frames across `14` directed links (`0` non-neighbour leaks).
-- Arrival rate: **`7.054 pkts/s`** vs. theoretical `14 / 2.0 s = 7.000 pkts/s` (`+0.77%` timer variance).
-- Total wire volume: `86,634 B` (`7.28 kbps`), mean frame `124.12 B` (`92.12 B` JSON + `32 B` loopback/IP/UDP headers).
+- In plain English: We eavesdropped on the laptop's loopback (`udp.port >= 10001 and udp.port <= 10006`) while all 6 routers ran at `interval = 2.0 s`.
+- Caught **`698`** valid JSON `ADVERT` postcards across `14` directed links (`0` leaks to non-neighbours!).
+- Speed: **`7.054 pkts/s`** vs. exact textbook math `14 links ÷ 2.0 s = 7.000 pkts/s` (within **`+0.77%`**!).
+- Size: `86,634 B` total (`7.28 kbps`), average frame `124.12 B` (`92.12 B` JSON + `32 B` loopback/IP/UDP headers).
 
 ---
 
-## Part 6 — Live Viva Demo Script
+## Part 7 — Live Viva Demo Script (Copy-Paste Ready)
 
 ```powershell
-# Terminal 1: Start all 6 autonomous UDP router processes
+# Terminal 1: Wake up all 6 router processes (ports 10001–10006)
 python -m dv_routing.launcher --topology topologies/default.txt --interval 2.0
 
-# Terminal 2: Run Section 8 commands
-python cli.py tables                                     # show all routing tables
-python cli.py show path A D                              # trace hop-by-hop path
-python cli.py send --src A --dst D --payload "hello"     # send real UDP DATA packet
-python cli.py link-fail --endpoint1 A --endpoint2 B      # drop link A–B
-# (wait ~6–8 s for 3 missed intervals = silence timeout)
-python cli.py tables                                     # A->B now via F, cost 7
-python cli.py link-restore --endpoint1 A --endpoint2 B   # restore A–B
+# Terminal 2: Boss them around
+python cli.py tables                                     # peek at all 6 sticky notes
+python cli.py show path A D                              # trace A -> B -> E -> D
+python cli.py send --src A --dst D --payload "hello"     # send a real UDP parcel
+python cli.py link-fail --endpoint1 A --endpoint2 B      # block hallway A–B
+# (wait ~6–8 s for 3 missed adverts = silence timeout)
+python cli.py tables                                     # A->B is now via F, cost 7!
+python cli.py link-restore --endpoint1 A --endpoint2 B   # reopen A–B (back to cost 1)
 python cli.py link-cost --endpoint1 B --endpoint2 C --cost 5
 
-# Count-to-infinity demo
+# Count-to-infinity side-by-side
 python demos/run_count_to_infinity.py --mitigation none
 python demos/run_count_to_infinity.py --mitigation poison-reverse
 
-# Web visualiser (passive UDP observer if routers are already running)
+# Web scoreboard (watches the live UDP routers passively)
 python -m web.server --host 127.0.0.1 --port 8765        # open http://127.0.0.1:8765
 
-# Full automated test suite
-python -m pytest -v                                      # 73 passed
+# Run all 73 referee checks
+python -m pytest -v
 ```
 
 ---
 
-## Part 7 — Viva Questions & Answers (Easy → Complex, 28 Questions)
+## Part 8 — 28 Viva Questions & Answers (Easy → Medium → Complex)
 
-### Tier 1: Easy — Fundamentals & Project Overview (Q1–Q9)
+> *Tip: Answer in plain English first, then drop the exact file/function name. Professors love both clarity and proof you actually touched the code.*
 
-**Q1. What does your project do in one or two sentences?**  
-It simulates a decentralized network of 6 virtual routers (`A–F`) running as separate OS processes that communicate over local UDP sockets. They use the Distance-Vector (Bellman-Ford) algorithm to compute shortest paths, detect link failures via silence timeouts, recover automatically, and forward simulated application data packets.
+### Tier 1: Easy — Fundamentals & Big Picture (Q1–Q9)
 
-**Q2. What is the difference between routing and forwarding?**  
-**Routing** (control plane) is building and maintaining the routing table via `ADVERT` messages and Bellman-Ford. **Forwarding** (data plane) is taking an incoming `DATA` packet, looking up its destination in the table, decrementing `hop_limit`, and sending it to `next_hop`.
+**Q1. What does your project do in two simple sentences?**  
+We run 6 separate router programs on one laptop that talk over local UDP sockets and figure out shortest paths by sharing only with direct neighbours (Distance-Vector / Bellman-Ford). If a link breaks, they notice the silence, mark the bad route unreachable, find a detour, and keep delivering data packets.
 
-**Q3. How is Distance-Vector routing different from Link-State routing?**  
-In Distance-Vector (e.g., RIP), routers share *their distance tables* only with *direct neighbours* and run Bellman-Ford—no router knows the full graph. In Link-State (e.g., OSPF), every router floods *its own direct links* to *all routers*, and each runs Dijkstra on the full map.
+**Q2. What's the difference between routing and forwarding?**  
+**Routing** is making the sticky note (control plane: `ADVERT` messages + Bellman-Ford). **Forwarding** is actually passing a parcel using that sticky note (data plane: `DATA` packets, decrementing `hop_limit`, handing to `next_hop`).
 
-**Q4. Why did you use UDP instead of TCP for router communication?**  
-Routing updates are periodic and self-healing—if one `ADVERT` is lost, the next one replaces it automatically. TCP's connection setup, ordering, and retransmission overhead would waste resources and add head-of-line blocking. Real-world RIP also runs over UDP (port 520).
+**Q3. Distance-Vector vs. Link-State—in one breath?**  
+Distance-Vector (RIP, our project) is *"whisper your table to direct neighbours and run Bellman-Ford"*—nobody knows the full map. Link-State (OSPF) is *"flood your direct links to everyone and run Dijkstra"*—everyone knows the full map.
 
-**Q5. Why is `INF` (infinity) set to `16` instead of a huge number like `1,000,000`?**  
-It follows the RIP convention (RFC 1058/2453) and keeps count-to-infinity demos fast and observable. The trade-off is that valid network path costs must stay strictly below 16 (diameter limit of 15).
+**Q4. Why UDP instead of TCP?**  
+Routing updates repeat every 2 seconds and replace old ones automatically, so TCP's handshake, ordering, and retransmission are unnecessary overhead. Real RIP also runs on UDP (port 520).
 
-**Q6. Why are all 6 routers using `127.0.0.1` with ports `10001–10006`?**  
-`127.0.0.1` is the IPv4 loopback address (this machine). Assigning each router process a unique UDP port lets 6 independent OS processes behave like 6 separate networked hosts on one laptop.
+**Q5. Why is `INF` equal to `16` and not `1,000,000`?**  
+Two reasons: it matches the RIP standard (RFC 1058/2453), and it keeps count-to-infinity demos fast instead of counting to a million while the examiner falls asleep. The trade-off is valid costs must stay under 16.
 
-**Q7. Why are your messages formatted as JSON?**  
-JSON is human-readable, self-describing, built into Python, and easy to inspect directly in Wireshark (`ADVERT`, `DATA`, `CONTROL`). The trade-off is higher byte overhead compared to a compact binary header like real RIP.
+**Q6. Why are all 6 routers on `127.0.0.1` with ports `10001–10006`?**  
+`127.0.0.1` is loopback ("this same computer"). Giving each router process its own port lets 6 isolated programs act like 6 separate hosts on one laptop.
 
-**Q8. What are the three message types in your UDP wire protocol?**  
-1. `ADVERT` — distance-vector updates between neighbours.  
-2. `DATA` — application payload packets forwarded hop-by-hop.  
-3. `CONTROL` — operator commands and queries (`DROP_LINK`, `RESTORE_LINK`, `SET_COST`, `QUERY_TABLE`, `QUERY_DATA`, `STOP`).
+**Q7. Why JSON instead of binary packets?**  
+JSON is human-readable, built into Python, and effortless to inspect live in Wireshark. The trade-off is larger packets than compact binary headers.
 
-**Q9. What is the purpose of `hop_limit` (TTL) on a `DATA` packet?**  
-It prevents packets from circulating forever during transient routing loops. Every router decrements `hop_limit` by 1; if it reaches `0` before delivery, the router drops the packet with status `DROPPED_HOP_LIMIT`.
+**Q8. What are the 3 message types in your UDP protocol?**  
+1. **`ADVERT`** — routing table updates between neighbours.  
+2. **`DATA`** — simulated application packets forwarded hop-by-hop.  
+3. **`CONTROL`** — operator commands & queries (`DROP_LINK`, `RESTORE_LINK`, `SET_COST`, `QUERY_TABLE`, `QUERY_DATA`, `STOP`).
+
+**Q9. What does `hop_limit` (TTL) do?**  
+It's a countdown on every `DATA` packet (`16 → 15 → ... → 0`). If a packet hits `0` before reaching its destination, the router throws it out (`DROPPED_HOP_LIMIT`) so it can never loop forever.
 
 ---
 
-### Tier 2: Medium — Protocol Mechanics & Implementation (Q10–Q19)
+### Tier 2: Medium — Protocol Mechanics & Code (Q10–Q19)
 
-**Q10. Where is the Bellman-Ford algorithm implemented in your code, and how does it work?**  
-In `Router.update_from_advertisement()` (`dv_routing/router.py`). For each destination `dest` in a neighbour's vector, it computes `candidate = link_cost + adv_cost` (capped at `INF`). It updates the table if `dest` is new, if `candidate < current.cost`, or if the advertisement came from `current.next_hop` and the cost changed.
+**Q10. Where is Bellman-Ford in your code, and what does it do?**  
+`Router.update_from_advertisement()` in `dv_routing/router.py`. It computes `candidate = link_cost + adv_cost` (capped at `INF`), then installs the route if the destination is new, if `candidate < current.cost`, or if the update came from `current.next_hop`.
 
 **Q11. Why must a router accept a *worse* cost from its current `next_hop`?**  
-Because if you only ever accepted strictly smaller costs, a router would never learn that its current path got longer or broke—routes would stay stale forever and never converge after failures or cost increases.
+Because you're depending on that neighbour for that path! If they say *"bad news, it now costs 7 (or broke = `INF`),"* ignoring them would leave you stuck believing a dead cost forever.
 
-**Q12. What is the count-to-infinity problem? Walk through an example.**  
-In `A —1— B —1— C`, when link `B–C` fails, `B` sets `C = INF`, while `A` still believes `C` is reachable at cost `2` (through `B`!). `A` advertises `C: 2` to `B`; `B` thinks `A` has an independent route and installs `C via A` at cost `3`. Then `A` updates to `4`, `B` to `5`, and so on until both hit `16 (INF)`. In our `T3` benchmark, this took `0.443 s` across 6 escalation steps.
+**Q12. Does your project use periodic updates or triggered updates?**  
+**Both by default!** Periodic updates run every `interval` seconds (`2.0 s`) as a heartbeat so neighbours know the link is alive. Triggered updates fire *immediately* whenever a table changes so convergence is fast. You can disable or rate-limit triggered updates for experiments (see `T9`).
 
-**Q13. What is the difference between Split Horizon and Poison Reverse?**  
-- **Split Horizon** *omits* any route whose `next_hop` is the neighbour you're advertising to.  
-- **Poison Reverse** *includes* that route, but lies and sets its cost to `INF = 16`, actively telling the neighbour "don't use me to reach that destination."  
-Both are implemented in `Router.build_advertisement()`. Poison Reverse clears bad routes more explicitly at the cost of slightly larger advertisements.
+**Q13. Wait—if silence timeout (`3 × interval`) already removes dead links, why does count-to-infinity still happen?**  
+Silence timeout only saves the router **directly touching** the dead link (`B` notices `C` is gone). Distant routers like **`A`** never hear silence because **`B` is still alive** and talking to `A`! So `A` feeds its stale `C: 2` route right back to `B`, tricking `B` into thinking `C` is reachable via `A` at cost `3`.
 
-**Q14. How do routers detect a failed link in your project?**  
-By **silence**. Each `RouterProcess` records `_last_heard[neighbor]` whenever an `ADVERT` arrives. Its timer thread checks every `≤ 50 ms`; if `now - last_heard >= 3 × interval` (`6.0 s` at `interval=2.0 s`), it calls `router.invalidate_via(nbr)` (marking dependent routes `INF`), removes the adjacency, and triggers an update.
+**Q14. Split Horizon vs. Poison Reverse—what's the difference?**  
+- **Split Horizon:** *Omit* any route learned from that neighbour when sending your table back to them.  
+- **Poison Reverse:** *Include* it, but set its cost to **`INF = 16`** so they explicitly know not to use you.  
+Both live in `Router.build_advertisement()`. Poison Reverse cancels bad routes more explicitly with slightly larger messages.
 
-**Q15. How do you simulate link failure and recovery without killing router processes?**  
-Both endpoints add each other to `_dropped_links`. Packets arriving from or going to that neighbour are silently dropped, while topology metadata stays in memory. That forces genuine silence-based failure detection and makes `link-restore` instantaneous once packets flow again.
+**Q15. How do you simulate link failure without killing router processes?**  
+Both endpoints add each other to `_dropped_links` and silently ignore packets across that edge while keeping topology info in memory. That forces genuine silence-timeout failure detection and instant recovery on `link-restore`.
 
-**Q16. On the default mesh, why does route `A→B` jump from cost `1` to cost `7` when link `A–B` fails?**  
-Because the cheapest remaining path is `A → F → E → B`: `cost(A,F) + cost(F,E) + cost(E,B) = 4 + 1 + 2 = 7`. Once `A–B` is restored, the direct link cost `1` beats `7` and `A` switches back immediately.
+**Q16. On the default mesh, why does `A→B` cost jump from `1` to `7` after `A–B` fails?**  
+Because the cheapest detour is `A → F (4) → E (1) → B (2) = 7`. Once `A–B` heals, the direct link cost `1` wins again immediately.
 
-**Q17. What happens during `T7` when link `B–C` changes from cost `1` to cost `5`?**  
-`A→C` updates from `2` (`1+1`) to `6` (`1+5`) via `A–B–C`. It does *not* switch to the alternate path `A–B–E–D–C` because that costs `1+2+1+3 = 7`, which is still more expensive than `6`.
+**Q17. In `T7`, when link `B–C` rises from `1` to `5`, why doesn't `A→C` switch to another path?**  
+`A→B→C` becomes `1 + 5 = 6`. The only detour (`A→B→E→D→C`) costs `1 + 2 + 1 + 3 = 7`, which is still more expensive than `6`.
 
-**Q18. Why does `Router` use a `threading.RLock`, and what would break without it?**  
-Inside each `RouterProcess`, two threads access the same routing table concurrently: the **UDP listener thread** (processing incoming `ADVERT`/`DATA`/`CONTROL`) and the **timer thread** (checking silence timeouts and sending periodic adverts). Without the re-entrant lock (`RLock`), race conditions could corrupt table reads/writes or raise dictionary-changed-during-iteration errors.
+**Q18. Why does `Router` use a `threading.RLock`?**  
+Inside each `RouterProcess`, the UDP listener thread and timer thread both read/write `router.table` at the same time. The re-entrant lock (`RLock`) stops race conditions and dictionary-mutation crashes.
 
 **Q19. Why do you have both `router_process.py` and `network.py`?**  
-`router_process.py` is the real **multi-process UDP** router daemon used for demos, CLI, Wireshark captures, and Report compliance. `network.py` is an **in-process threaded simulator** (using `queue.Queue` inboxes instead of sockets) used for fast headless experiments and as a fallback in the web UI when no UDP processes are running.
+`router_process.py` is the real **multi-process UDP** daemon used for demos, CLI, Wireshark, and compliance. `network.py` is a fast **in-process threaded simulator** (`queue.Queue` inboxes, no sockets) used for quick experiments and as a fallback in the web UI.
 
 ---
 
-### Tier 3: Complex — Deep Design, Edge Cases, Benchmarks & Trade-Offs (Q20–Q28)
+### Tier 3: Complex — Deep Design, Edge Cases & Results (Q20–Q28)
 
 **Q20. Do Split Horizon and Poison Reverse completely solve count-to-infinity?**  
-**No.** They only prevent **2-node routing loops** (like `A ↔ B` after `B–C` fails). In networks with 3 or more nodes in a cycle (e.g., a triangle or mesh where `A`, `B`, and `C` form a loop), stale routes can still circulate until `INF`. Real protocols address larger loops with **hold-down timers**, **path-vector routing** (like BGP storing the full AS path), or switching to **Link-State** (OSPF).
+**No!** They only stop **2-node loops** (`A ↔ B`). Loops of 3+ nodes can still bounce stale costs until `INF`. Real networks handle those with **hold-down timers**, **path-vector routing** (BGP carries the full path), or **Link-State** (OSPF).
 
-**Q21. Explain the "direct-link amnesia" bug and the fix in `dv_routing/router.py`.**  
-Suppose router `R` has a direct physical link to neighbour `D`, but previously reached `D` through a cheaper *indirect* path via `N`. If `N`'s advertised cost to `D` suddenly worsens or becomes `INF`, naive Bellman-Ford logic accepts the worse cost from `N` and can mark `D` unreachable—forgetting the live direct link! In `update_from_advertisement()`, when the incumbent next hop's cost increases, we explicitly check `if dest in self.neighbors and self.neighbors[dest] < candidate:` and fall back to the direct link cost.
+**Q21. Explain the "direct-link amnesia" bug you fixed in `router.py`.**  
+If router `R` reached direct neighbour `D` through a cheaper *indirect* route via `N`, and `N`'s path broke, naive Bellman-Ford accepted `N`'s worse cost and forgot the live physical link to `D`. In `update_from_advertisement()`, we now check `if dest in self.neighbors and self.neighbors[dest] < candidate:` and fall back to the direct link.
 
-**Q22. How does your rate-limited triggered update work, and what trade-off does `T9` prove?**  
-In `RouterProcess._trigger_advertisement()`, if a change happens within `min_triggered_interval` of the last triggered broadcast, it does *not* send immediately; it sets `_pending_triggered = True` and records `_pending_exclude` (clearing it to `None` if multiple neighbours triggered changes so nobody misses updates). The timer thread flushes once the cooldown expires.  
-In `T9` (`default.txt`, `interval=0.8 s`, `rate_limit=0.35 s`):
-- **Periodic-only:** `0.8360 s` median convergence, `42.0` packets (`3,545.2 B`).
-- **Triggered (unthrottled):** `0.0019 s` (~440× faster), `47.6` packets (`4,059.0 B`).
-- **Triggered (rate-limited):** `0.3684 s` convergence, `44.0` packets (`3,709.0 B`)—trading a bit of speed to coalesce bursts and cap overhead.
+**Q22. How do rate-limited triggered updates work, and what did `T9` show?**  
+In `RouterProcess._trigger_advertisement()`, if a change fires before `min_triggered_interval` expires, it sets `_pending_triggered = True` (merging bursts) and flushes when the timer thread sees the cooldown end.  
+`T9` (`interval=0.8 s`, `rate_limit=0.35 s`):
+- Periodic-only: `0.8360 s`, `42.0` pkts (`3,545.2 B`).
+- Triggered (unthrottled): **`0.0019 s`** (~440× faster), `47.6` pkts (`4,059.0 B`).
+- Triggered (rate-limited): `0.3684 s`, `44.0` pkts (`3,709.0 B`)—the middle ground between speed and burst control.
 
-**Q23. How do you ensure the theoretical packet rate matches your Wireshark capture?**  
-In `default.txt` there are 7 undirected links = **14 directed neighbour pairs**. With `interval = 2.0 s`, each router sends 1 `ADVERT` per directed link every 2 seconds, so the theoretical steady-state rate is $14 / 2.0 = \mathbf{7.000\text{ packets/sec}}$. Our Wireshark capture (`control_overhead.pcapng`, 698 frames) measured **`7.054 packets/sec`**—within **`+0.77%`** of theory, with zero packets sent to non-neighbours.
+**Q23. How does your Wireshark capture prove your implementation matches theory?**  
+`default.txt` has 7 undirected links = **14 directed pairs**. At `interval = 2.0 s`, theory predicts `14 / 2.0 = 7.000 pkts/s`. Our capture (`control_overhead.pcapng`, 698 frames) measured **`7.054 pkts/s`** (**`+0.77%`** timer variance) with zero packets sent to non-neighbours.
 
-**Q24. Why did you have to set `SO_EXCLUSIVEADDRUSE` and handle `SIO_UDP_CONNRESET` on Windows?**  
-On Windows, `SO_REUSEADDR` actually allows two processes to bind the same UDP port simultaneously (stealing/splitting packets silently from stale runs), so we use `SO_EXCLUSIVEADDRUSE` to fail fast on port collisions. Also, Windows sends an ICMP Port Unreachable that surfaces asynchronously on UDP sockets as `WSAECONNRESET` (`ConnectionResetError`); disabling `SIO_UDP_CONNRESET` and continuing past it in `discover_routers()` prevents a single closed port from aborting discovery.
+**Q24. Why did Windows need `SO_EXCLUSIVEADDRUSE` and `SIO_UDP_CONNRESET`?**  
+On Windows, `SO_REUSEADDR` silently allows two processes to bind the same UDP port (splitting packets between them), so we switched to `SO_EXCLUSIVEADDRUSE`. Also, probing a closed port causes asynchronous `WSAECONNRESET` errors; disabling `SIO_UDP_CONNRESET` and continuing on `ConnectionResetError` keeps `discover_routers()` from aborting early.
 
-**Q25. How do you measure convergence time fairly without counting the stability check window?**  
-Because routers don't know globally when the *entire* network has converged, our evaluator polls `fingerprint()` across all routers until nothing changes for a `stable_for` window. Following Section 6.1, it **subtracts `stable_for`** from the measured elapsed time so we report the actual convergence latency rather than the observer's waiting threshold.
+**Q25. How do you measure convergence time fairly without counting the wait window?**  
+Our evaluator polls `Router.fingerprint()` across all routers until tables stay unchanged for `stable_for` seconds, then **subtracts `stable_for`** from elapsed time (per Section 6.1) so we report real convergence speed, not the observer's patience.
 
-**Q26. How does `web/server.py` avoid breaking the rule of "no centralized routing"?**  
-When external UDP router processes are running on ports `10001–10006`, `web/server.py` acts purely as a **passive observer**: it sends `QUERY_TABLE` over UDP to read each router's independent table, infers link states from them, and pushes updates to the browser over a WebSocket (`/ws`). It never computes routes itself in that mode (the in-process `Network` simulator is only a fallback if you manually trigger it or no UDP routers are running).
+**Q26. How does `web/server.py` stay faithful to "no centralized routing"?**  
+When UDP routers are running on `10001–10006`, `web/server.py` acts purely as a **passive observer**: it sends `QUERY_TABLE` over UDP, reads each router's independent table, infers links for drawing, and pushes updates to the browser via WebSocket (`/ws`). It never calculates routes itself in that mode.
 
-**Q27. What happens if a `DATA` packet is sent *during* the 6-second window after `A–B` fails but before silence timeout expires?**  
-`A` still believes `B` is reachable via direct link `A–B` and tries to forward along it. However, `RouterProcess._process_and_forward_data()` checks whether `next_hop` is in `_dropped_links` (and the receiver also drops packets from `_dropped_links`), so the packet is dropped and recorded as `DROPPED_UNREACHABLE`. Once silence timeout triggers and tables reconverge to `A–F–E–B`, new `DATA` packets deliver cleanly (`delivery_ratio = 1.0`).
+**Q27. What happens to a `DATA` packet sent *right after* `A–B` fails, during the 6-second silence wait?**  
+`A` still thinks `A–B` is up and picks `B` as `next_hop`. But `RouterProcess._process_and_forward_data()` sees `B` is in `_dropped_links` (and `B` also drops packets from `A`), so the packet is dropped and recorded as `DROPPED_UNREACHABLE`. Once silence expires and routes reconverge to `A–F–E–B`, delivery returns to `100%`.
 
-**Q28. What are the real-world limitations of your implementation, and how would you scale it beyond 6 routers?**  
-- **Limitations:** Runs on one host's loopback interface (so timings reflect OS scheduling, not WAN propagation delay), does not modify the OS kernel routing table, uses JSON (verbose vs. binary RIP), has no cryptographic authentication, and `INF = 16` limits network diameter to 15 hops.
-- **Scaling:** For larger networks, Distance-Vector suffers from slow convergence, larger tables, and bigger loop risks. Real systems either use **dual-mode/path-vector** (like BGP, carrying the full path to prevent all loops), **DUAL** (like EIGRP), or **Link-State** (like OSPF/IS-IS) with hierarchical areas.
-
----
-
-## Part 8 — Quick Glossary Cheat-Sheet
-`ADVERT` distance-vector message · `Bellman-Ford` shortest-path relaxation equation · `Convergence` all tables stable & correct · `Count-to-infinity` stale-route loop climbing to `INF` · `DATA` simulated user payload packet · `DV` distance vector · `Hop limit` TTL counter · `INF` 16 = unreachable · `Poison reverse` advertise `INF` back to the learner · `RLock` re-entrant thread lock · `Silence timeout` `3 × interval` with no `ADVERT` = dead link · `Split horizon` omit route back to the learner · `Triggered update` immediate advert on table change.
+**Q28. What are your project's real-world limitations, and how would you scale it?**  
+- **Limitations:** Runs on one host's loopback (OS scheduling, not real WAN delay), doesn't modify the OS kernel routing table, verbose JSON instead of binary, no authentication, and `INF = 16` caps network diameter at 15 hops.
+- **Scaling:** Beyond small LANs, DV struggles with convergence time and loops. Large networks use **path-vector** (BGP), **DUAL** (EIGRP), or **Link-State** (OSPF/IS-IS) with hierarchical areas.
 
 ---
 
-## Part 9 — Recommended Code Reading Order
-1. `dv_routing/router.py` — the Bellman-Ford brain (start here!)
-2. `dv_routing/forwarding.py` & `dv_routing/topology.py` — small, self-contained
-3. `dv_routing/udp_transport.py` — UDP socket & JSON layer
-4. `dv_routing/router_process.py` — puts everything together with threads & timers
-5. `dv_routing/launcher.py` & `cli.py` — how you start and control the network
-6. `web/server.py` & `dv_routing/network.py` — observer UI & simulator fallback
-7. `demos/` & `tests/` — live experiments and executable specifications
+## Part 9 — One-Line Glossary
+`ADVERT` sticky-note postcard · `Bellman-Ford` cheapest-neighbour math · `Convergence` everyone's notes settled · `Count-to-infinity` two friends fooling each other up to 16 · `DATA` user parcel · `DV` distance vector · `Hop limit` parcel countdown (TTL) · `INF` 16 = unreachable · `Poison reverse` advertise `INF` back to your guide · `RLock` safe lock for two threads sharing one note · `Silence timeout` 3 missed adverts = dead link · `Split horizon` don't repeat a route back to your guide · `Triggered update` yell immediately when your note changes.
+
+---
+
+## Part 10 — Best Order to Read the Code
+1. `dv_routing/router.py` *(the brain — start here!)*
+2. `dv_routing/forwarding.py` & `dv_routing/topology.py` *(short & sweet)*
+3. `dv_routing/udp_transport.py` *(the mailbox)*
+4. `dv_routing/router_process.py` *(brain + mailbox + wristwatch)*
+5. `dv_routing/launcher.py` & `cli.py` *(starter & walkie-talkie)*
+6. `web/server.py` & `dv_routing/network.py` *(TV scoreboard & stunt double)*
+7. `demos/` & `tests/` *(experiments & referee)*
