@@ -1,3 +1,18 @@
+# ===========================================================================
+# ROMAN URDU OVERVIEW (dv_routing/__init__.py)
+# ---------------------------------------------------------------------------
+# Yeh file `dv_routing` folder ko ek Python package banati hai. Jab bhi koi
+# `import dv_routing` likhta hai, Python sab se pehle is file ko chalata hai.
+#
+# Distance-Vector (DV) routing ka basic idea: har router sirf apne direct
+# neighbors ko jaanta hai, unke saath apna routing table (destination -> cost)
+# share karta hai, aur Bellman-Ford equation laga kar shortest path nikalta
+# hai. Cost 16 (INF) ka matlab unreachable hai, aur Split Horizon / Poison
+# Reverse routing loops aur count-to-infinity rokne ke liye use hote hain.
+#
+# Is file ka kaam: alag-alag modules se main classes aur functions ko yahan
+# re-export karna taake user seedha `from dv_routing import Router` likh sake.
+# ===========================================================================
 """Distributed distance-vector routing simulation.
 
 Modules
@@ -25,18 +40,18 @@ Cost 16 (INF) means unreachable; split horizon / poison reverse help avoid
 routing loops.
 """
 
-# Re-export the topology loader and class from the topology module (the leading dot means 'inside this package').
+# Topology class aur load_topology function ko export kar rahe hain taake network graph file se load ho sake
 from .topology import Topology, load_topology
-# Re-export the Router class, a routing-table row (RouteEntry) and INF (the 'unreachable' cost, 16).
+# Router, RouteEntry (table ki ek row) aur INF=16 (RIP-style infinity) ko export kar rahe hain
 from .router import Router, RouteEntry, INF
-# Re-export Network, the simulation in which routers exchange messages as threads.
+# Network class export kar rahe hain jo threads ke zariye distributed DV simulation chalati hai
 from .network import Network
-# Re-export RouterProcess, a router that runs as its own process using UDP.
+# RouterProcess export kar rahe hain jo har router ko alag OS process mein UDP sockets par chalata hai
 from .router_process import RouterProcess
-# Re-export the launcher that starts a whole network of router processes.
+# Launcher helpers export kar rahe hain jo pooray network ke router processes ko ek saath start karte hain
 from .launcher import NetworkLauncherController, launch_network
 
-# __all__ lists the public names exported by `from dv_routing import *`.
+# __all__ batata hai ke `from dv_routing import *` karne par kaunse public names bahar expose honge
 __all__ = [
     "Topology",
     "load_topology",

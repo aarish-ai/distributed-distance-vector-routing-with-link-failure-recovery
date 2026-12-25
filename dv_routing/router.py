@@ -1,3 +1,24 @@
+# ===========================================================================
+# ROMAN URDU OVERVIEW (dv_routing/router.py)
+# ---------------------------------------------------------------------------
+# Yeh project ka sab se important file hai — is mein Distance-Vector (DV)
+# Router ka poora dimagh aur Bellman-Ford algorithm likha hua hai.
+#
+# Distance-Vector Routing kaise kaam karti hai:
+#   1. Har router apna ek routing table rakhta hai:
+#      `destination -> (next_hop, cost)` (khud tak cost hamesha 0 hoti hai).
+#   2. Shuru mein router sirf apne direct neighbors aur unki link costs jaanta hai.
+#   3. Har router apna distance vector (table) apne neighbors ko bhejta hai.
+#   4. Jab neighbor ki advertisement aati hai, router Bellman-Ford formula lagata hai:
+#      `candidate = link_cost(me, neighbor) + advertised_cost(neighbor -> dest)`
+#      Agar naya path sasta ho to table update ho jata hai.
+#   5. `INF = 16` (RIP protocol jaisa): agar cost 16 ya us se zyada ho to
+#      destination unreachable maani jati hai. Chhota INF count-to-infinity
+#      ko jaldi khatam karta hai.
+#   6. Loop prevention:
+#      - Split Horizon: jis neighbor se route seekha, usay wapas advertise mat karo.
+#      - Poison Reverse: usay wapas advertise karo magar cost = INF (16) ke saath.
+# ===========================================================================
 """Router with a distance-vector table and Bellman-Ford updates.
 
 The update rule (classic DV / Bellman-Ford)::
@@ -37,42 +58,37 @@ Poison reverse = tell it, but with cost 16 (infinity) so it knows not to
 use you for that destination.
 """
 
-# Makes type hints be treated as plain text (lets us write newer type syntax safely).
+# Modern type hints safely use karne ke liye
 from __future__ import annotations
 
-# threading: gives us a lock so several threads can use one table safely.
+# threading lock (thread-safety) ke liye, time timestamps ke liye, dataclass aur typing helpers ke liye
 import threading
-# time: used to stamp each route with the moment it was last refreshed.
 import time
-# dataclass: Python decorator that auto-writes __init__ etc. for simple record classes.
 from dataclasses import dataclass
-# typing: only for type hints (Dict = dictionary, Optional = may be None).
 from typing import Dict, Optional
 
 
-# INF is the 'infinity' value. Any route whose cost reaches this number is treated as broken.
-# Convention: cost >= INF means "unreachable".
-INF = 16  # RIP-style infinity; small so count-to-infinity demos finish quickly.
+# RIP-style infinity = 16; agar kisi route ki cost 16 ya zyada ho jaye to destination unreachable hoti hai
+INF = 16
 
 
-# @dataclass auto-generates the constructor, so RouteEntry(next_hop=..., cost=...) just works.
+# RouteEntry routing table ki ek row ko represent karta hai (kis neighbor se jana hai aur total cost kya hai)
 @dataclass
 class RouteEntry:
     """One row of a routing table: how to reach a destination."""
 
-    # next_hop: the neighbour we must hand packets to in order to reach the destination
-    # (None means we have no usable neighbour for it).
+    # next_hop = agla neighbor jisay packet dena hai (None ka matlab koi rasta nahi)
     next_hop: Optional[str]
-    # cost: total path cost to the destination (sum of link costs along the way).
+    # cost = destination tak total path cost; last_updated = aakhri dafa yeh route kab refresh hua
     cost: int
-    # last_updated: Unix timestamp of when this row was last confirmed/changed.
     last_updated: float = 0.0
 
+    # Check karta hai ke route usable hai ya nahi: cost INF (16) se kam ho AUR next_hop mojood ho
     def is_reachable(self) -> bool:
-        # A route is usable only if its cost is below infinity AND it has a next hop.
         return self.cost < INF and self.next_hop is not None
 
 
+# Main Router class jo apni direct neighbor links aur poora distance-vector routing table manage karti hai
 class Router:
     """A single distance-vector router.
 
@@ -86,125 +102,101 @@ class Router:
         Destination → RouteEntry (next_hop, cost). Always includes self at cost 0.
     """
 
+    # Naya router banata hai jo shuru mein sirf khud ko jaanta hai (apne aap tak cost 0)
     def __init__(self, name: str) -> None:
-        # Constructor: create an empty router that only knows itself.
-        # Each router is identified by a short name such as "A" or "B".
+        # Router ka naam (e.g. "A") aur uske active direct neighbors ki dictionary {neighbor: link_cost}
         self.name = name
-        # neighbors maps neighbour name -> cost of the DIRECT link to it (only links that are up).
         self.neighbors: Dict[str, int] = {}
-        # Remember the current time to stamp the first table row.
         now = time.time()
-        # The routing table: destination -> RouteEntry.
-        # We start with one row: ourselves, reached through ourselves at cost 0.
+        # Routing table mein pehli row hamesha self-route hoti hai: khud tak next_hop=self, cost=0
         self.table: Dict[str, RouteEntry] = {
             name: RouteEntry(next_hop=name, cost=0, last_updated=now),
         }
+        # RLock isliye taake network threads aur UI ek saath table parhein/likhein to data corrupt na ho
         self._lock = threading.RLock()
-# RLock = re-entrant lock. The network threads and the user interface may touch the
-# table at the same time, so every method grabs this lock to avoid corrupted data.
 
     # ------------------------------------------------------------------
-    # Neighbour / link management
+    # Direct neighbor aur link cost management
     # ------------------------------------------------------------------
 
-    # Called when a link to a neighbour comes up or its cost changes.
+    # Jab kisi neighbor ka link up aaye ya uski link cost badle to yeh method table aur neighbors update karta hai
     def set_neighbor(self, neighbor: str, cost: int) -> None:
         """Add or update a direct neighbour link (link is up)."""
-        # Current time, used to timestamp the changed rows.
+        # Timestamp lo aur lock ke andar purani cost note kar ke nayi direct link cost save karo
         now = time.time()
-        # 'with self._lock' = hold the lock for this block, release it automatically afterwards.
         with self._lock:
-            # Remember the previous link cost (None if this neighbour is brand new).
             old_cost = self.neighbors.get(neighbor)
-            # Record / overwrite the direct link cost to this neighbour.
             self.neighbors[neighbor] = cost
-            # Seed / refresh the one-hop route.
-            # Look at what we currently believe about reaching this neighbour.
+            # Check karo ke is neighbor ka direct 1-hop route ab table mein install ya refresh karna hai ya nahi
             current = self.table.get(neighbor)
-            # Install the direct one-hop route if: we had no route, OR the direct link is cheaper,
-            # OR our existing route already goes straight through this neighbour (refresh it).
             if current is None or cost < current.cost or current.next_hop == neighbor:
                 self.table[neighbor] = RouteEntry(
                     next_hop=neighbor, cost=cost, last_updated=now
                 )
-            # Propagate link-cost delta to multi-hop routes currently using this neighbour.
-            # If the link cost CHANGED, any route that goes through this neighbour changes by the same
-            # difference, so we adjust those routes right away (without waiting for an advertisement).
+            # Agar direct link ki cost change hui hai, to is neighbor se guzarne wale saare multi-hop routes bhi update karo
             if old_cost is not None and old_cost != cost:
-                # list(...) makes a copy so we can safely modify the table while looping.
+                # Table ki copy par loop chalao taake andar safely entries modify ho sakein
                 for dest, entry in list(self.table.items()):
-                    # Skip our own row and the neighbour's own row (already handled above).
                     if dest in (self.name, neighbor):
                         continue
-                    # Only routes whose next hop is this neighbour (and are still reachable) are affected.
+                    # Sirf woh reachable routes affect honge jinka next_hop yehi neighbor hai
                     if entry.next_hop == neighbor and entry.cost < INF:
-                        # New cost = old cost - old link cost + new link cost, kept between 1 and INF.
+                        # Cost mein link ka farq (cost - old_cost) add karo aur result ko [1, INF] ke beech rakho
                         new_cost = min(INF, max(1, entry.cost - old_cost + cost))
-                        # If the destination is itself our direct neighbour and the direct link is now cheaper
-                        # than the adjusted path, use the direct link instead.
+                        # Agar dest khud hamara direct neighbor hai aur direct link ab sasta par raha hai to direct link use karo
                         if dest in self.neighbors and self.neighbors[dest] < new_cost:
                             self.table[dest] = RouteEntry(
                                 next_hop=dest, cost=self.neighbors[dest], last_updated=now
                             )
                         else:
-                            # Otherwise keep going via this neighbour; if the cost hit infinity there is no next hop.
+                            # Warna isi neighbor ke through nayi cost lagao; agar cost INF ho gayi to next_hop None kar do
                             new_hop = neighbor if new_cost < INF else None
                             self.table[dest] = RouteEntry(
                                 next_hop=new_hop, cost=new_cost, last_updated=now
                             )
 
-    # Called when a link goes down: just forget the direct adjacency.
-    # (.pop with a default of None does not crash if the neighbour was not present.)
+    # Jab kisi neighbor ka link down ho jaye to usay direct neighbors list se hata deta hai
     def remove_neighbor(self, neighbor: str) -> None:
         """Neighbour link went down — drop direct adjacency."""
-        # Take the lock so no other thread sees a half-updated state.
         with self._lock:
             self.neighbors.pop(neighbor, None)
 
+    # Link failure par un saare routes ko INF (16) mark karta hai jo dead_neighbor ke through jaate thay
     def invalidate_via(self, dead_neighbor: str) -> bool:
         """Mark every route that used *dead_neighbor* as next hop unreachable.
 
         Returns True if any row changed (caller should trigger re-advertise).
         """
-        # 'changed' tells the caller whether any row was modified (so it knows to re-advertise).
+        # changed flag batayega ke koi route poison (INF) hua ya nahi taake triggered update bheja ja sake
         changed = False
-        # Timestamp for the rows we modify.
         now = time.time()
         with self._lock:
-            # Walk over a copy of every (destination, route) row in the table.
+            # Table ki har entry check karo (khud ke route ko kabhi invalidate nahi karte)
             for dest, entry in list(self.table.items()):
-                # Never invalidate our own route to ourselves.
                 if dest == self.name:
                     continue
-                # This route depends on the dead neighbour, so it can no longer work.
+                # Agar route dead_neighbor par depend karta tha aur pehle se INF nahi hai to usay INF (16) kar do
                 if entry.next_hop == dead_neighbor:
-                    # Only change rows that are not already infinity.
                     if entry.cost != INF:
-                        # Mark it unreachable by setting its cost to INF (16). Advertising INF to neighbours
-                        # tells them this destination is no longer reachable through us.
                         self.table[dest] = RouteEntry(
                             next_hop=dead_neighbor, cost=INF, last_updated=now
                         )
-                        # Remember that something changed.
                         changed = True
-            # Also clear a direct route to the neighbour itself.
-            # Also clear a direct route to the neighbour itself.
+            # Dead neighbor tak apna direct route bhi check karo aur agar abhi INF nahi hai to INF mark kar do
             if dead_neighbor in self.table:
-                # Fetch the row for the dead neighbour itself.
                 entry = self.table[dead_neighbor]
-                # If we reached that neighbour directly, that direct route is dead too.
                 if entry.next_hop == dead_neighbor and entry.cost != INF:
                     self.table[dead_neighbor] = RouteEntry(
                         next_hop=dead_neighbor, cost=INF, last_updated=now
                     )
                     changed = True
-        # Tell the caller whether the table changed.
         return changed
 
     # ------------------------------------------------------------------
-    # Bellman-Ford update from one neighbour advertisement
+    # Bellman-Ford update: neighbor ki distance vector advertisement apply karna
     # ------------------------------------------------------------------
 
+    # Yeh function neighbor ki DV advert leta hai aur Bellman-Ford equation chala kar shortest path update karta hai
     def update_from_advertisement(
         self,
         from_neighbor: str,
@@ -226,93 +218,78 @@ class Router:
         bool
             True if this router's table changed.
         """
-        # Lock the table while we process the advertisement.
+        # Lock le kar pehle verify karo ke sender waqai hamara live direct neighbor hai (stale packet ignore karo)
         with self._lock:
-            # Ignore advertisements from routers we are not currently linked to (stale/late packets).
             if from_neighbor not in self.neighbors:
-                return False  # link is down; ignore stale ads
+                return False
 
-            # link_cost = cost of the direct link between us and the sender.
+            # Direct link cost nikalo, changed flag False rakho, aur current timestamp save karo
             link_cost = self.neighbors[from_neighbor]
-            # Start by assuming nothing changed.
             changed = False
-            # Timestamp for any rows we update.
             now = time.time()
 
-            # Each entry in the advertisement is: destination -> cost AS SEEN BY THE SENDER.
+            # Neighbor ki bheji hui har (destination, advertised_cost) entry par Bellman-Ford chalao
             for dest, adv_cost in advertisement.items():
-                # Don't let a neighbour tell us how to reach ourselves; our own route (cost 0) is always best.
+                # Apna khud ka route (cost 0) kabhi kisi neighbor ki advert se overwrite mat karo
                 if dest == self.name:
-                    continue  # never overwrite the self route
+                    continue
 
-                # --- Bellman-Ford candidate ---
-                # The cost via this neighbour = link cost to it + the cost it says it needs.
-                # --- Bellman-Ford candidate ---
-                # If the neighbour says 'unreachable' (INF), then via it the route is also unreachable.
+                # Bellman-Ford candidate cost = link_cost(me, neighbor) + adv_cost(neighbor -> dest)
+                # Agar neighbor ne INF (16) ya zyada bheja hai to uske zariye bhi route INF (unreachable) hoga
                 if adv_cost >= INF:
                     candidate = INF
                 else:
-                    # Normal case: add the cost of reaching the neighbour to the neighbour's cost.
+                    # Direct link cost aur neighbor ki cost jodo; 16 (INF) se upar jaye to INF par cap kar do
                     candidate = link_cost + adv_cost
-                    # Cap at infinity so costs never grow beyond 16 (stops count-to-infinity from running away).
                     if candidate > INF:
                         candidate = INF
 
-                # What we currently believe about this destination (None if we've never heard of it).
+                # Routing table mein is destination ka abhi ka haal dekho (agar naya hai to None milega)
                 current = self.table.get(dest)
 
-                # New destination learned via this neighbour.
+                # Case 1: Naya destination mila hai — sirf tab install karo jab reachable (< INF) ho
                 if current is None:
-                    # New destination learned via this neighbour.
-                    # Only add it if it is actually reachable (no point storing an unreachable new route).
                     if candidate < INF:
                         self.table[dest] = RouteEntry(
                             next_hop=from_neighbor, cost=candidate, last_updated=now
                         )
                         changed = True
-                    # Nothing more to do for this destination; move on to the next advertised one.
                     continue
 
-                # Better path -> take it. This is the heart of Bellman-Ford: keep the minimum cost.
-                # Better path → take it.
+                # Case 2 (Bellman-Ford relaxation): Naya path purane se sasta hai to foran install kar lo
                 if candidate < current.cost:
                     self.table[dest] = RouteEntry(
                         next_hop=from_neighbor, cost=candidate, last_updated=now
                     )
                     changed = True
-                # The neighbour we ALREADY use for this destination changed its mind. We must follow it,
-                # even if the cost went UP (e.g. after a link failure), because our route depends on it.
-                # Same next-hop refreshed its cost (could go up after a failure).
+                # Case 3: Jis neighbor ko hum PEHLE SE next_hop bana kar use kar rahe hain uski cost badal gayi (barhi ya INF hui)
                 elif current.next_hop == from_neighbor and candidate != current.cost:
-                    # If the destination is a direct neighbour and the direct link is cheaper than the new
-                    # cost via the old next hop, fall back to the direct link.
+                    # Agar dest hamara direct neighbor hai aur direct link ab sasta hai to direct link par fallback kar lo
                     if dest in self.neighbors and self.neighbors[dest] < candidate:
                         fallback_cost = self.neighbors[dest]
                         self.table[dest] = RouteEntry(
                             next_hop=dest, cost=fallback_cost, last_updated=now
                         )
-                    # Otherwise adopt the new cost; if it is INF there is no next hop any more.
                     else:
+                        # Warna usi neighbor ki nayi cost maanni paregi; agar INF ho gayi to next_hop None kar do
                         new_hop = from_neighbor if candidate < INF else None
                         self.table[dest] = RouteEntry(
                             next_hop=new_hop, cost=candidate, last_updated=now
                         )
-                    # The table changed, so we will need to tell our neighbours.
                     changed = True
-                # Same next hop and same cost: nothing changed, just refresh the timestamp ("still alive").
+                # Case 4: Wohi next_hop aur wohi cost — koi change nahi, sirf timestamp refresh karo ("route zinda hai")
                 elif current.next_hop == from_neighbor and candidate == current.cost:
                     current.last_updated = now
-                # Equal cost from another neighbour: keep existing (stable).
-                # Keeping the old route avoids needless flapping between equally good paths.
-                # Equal cost from another neighbour: keep existing (stable).
+                # Case 5: Kisi doosre neighbor se barabar cost aaye to purana route hi rakho (flapping se bachne ke liye)
 
-            # True if the table changed (the caller then sends new advertisements).
+            # True return hoga agar table badla ho taake caller neighbors ko triggered update bhej sake
             return changed
 
     # ------------------------------------------------------------------
-    # Build an advertisement for a specific neighbour
+    # Kisi specific neighbor ke liye distance vector advertisement banana
     # ------------------------------------------------------------------
 
+    # Neighbor ko bhejne ke liye distance vector banata hai (Split Horizon / Poison Reverse loop protection ke saath)
     def build_advertisement(
         self,
         to_neighbor: str,
@@ -328,40 +305,35 @@ class Router:
             Still send those routes, but with cost = INF so the neighbour
             immediately drops the loop-forming path.
         """
-        # Lock while reading the table.
+        # Lock le kar apna poora table scan karo aur `adv` dict {dest: cost} tayyar karo
         with self._lock:
-            # adv is the distance vector we will send: destination -> cost.
             adv: Dict[str, int] = {}
-            # Go through every route we know.
             for dest, entry in self.table.items():
-                # Normalise: any cost at or above infinity is sent as exactly INF.
+                # Cost ko normalize karo: agar INF ya zyada ho to exact INF (16) bhejo
                 cost = entry.cost if entry.cost < INF else INF
 
-                # Is this a route we learned THROUGH the neighbour we're about to send this to?
-                # (Excluding our own row.) If so, advertising it back could create a routing loop.
+                # Kya yeh route humne isi `to_neighbor` se seekha tha? Wapas bhejne se routing loop ban sakta hai
                 if entry.next_hop == to_neighbor and dest != self.name:
-                    # Poison reverse: advertise it with cost INF, meaning "do NOT route via me for this".
+                    # Poison Reverse: route bhejo magar cost = INF (16) ke saath ("mere zariye is dest par mat aana")
                     if poison_reverse:
                         adv[dest] = INF
                         continue
-                    # Split horizon: simply leave this route out of the message entirely.
+                    # Split Horizon: is route ko advertisement se bilkul hata do (omit kar do)
                     if split_horizon:
-                        continue  # omit entirely
+                        continue
 
-                # Normal case: advertise the destination with its real cost.
+                # Normal case: destination ko uski asli cost ke saath distance vector mein shamil karo
                 adv[dest] = cost
-            # Return the finished distance vector.
             return adv
 
     # ------------------------------------------------------------------
-    # Snapshots for printing / UI
+    # Snapshots aur formatting (UI, CLI aur convergence check ke liye)
     # ------------------------------------------------------------------
 
+    # UI aur logging ke liye table ki thread-safe plain dict copy banata hai (16 ki jagah "INF" dikhata hai)
     def snapshot(self) -> Dict[str, dict]:
         """Thread-safe copy of the table for display."""
-        # Hold the lock so we copy a consistent table.
         with self._lock:
-            # Build a plain dictionary (safe to hand to the UI/printing code); INF is shown as the text "INF".
             return {
                 dest: {
                     "next_hop": entry.next_hop,
@@ -370,33 +342,26 @@ class Router:
                 for dest, entry in sorted(self.table.items())
             }
 
-    # Fingerprint = a compact, comparable summary of the whole table.
-    # If two consecutive fingerprints are equal, nothing is changing => the network has converged.
+    # Convergence detection ke liye hashable tuple banata hai; agar fingerprint badalna band ho jaye to network converge ho gaya
     def fingerprint(self) -> tuple:
         """Hashable table state used for convergence detection."""
-        # Lock for a consistent read.
         with self._lock:
-            # A tuple (immutable, comparable) of (destination, next hop, cost) rows in sorted order.
             return tuple(
                 (dest, entry.next_hop, entry.cost)
                 for dest, entry in sorted(self.table.items())
             )
 
+    # CLI aur logs ke liye routing table ko saaf suthre ASCII table format mein print karne layak string banata hai
     def format_table(self) -> str:
         """Pretty ASCII routing table for CLI / logs."""
-        # Lock, then build human-readable lines.
+        # Lock le kar header lines aur column headings banao
         with self._lock:
-            # First line: router title.
             lines = [f"Router {self.name}"]
-            # Column headings; the :<8 style pads text to a fixed width so the columns line up.
             lines.append(f"  {'Dest':<8} {'NextHop':<10} {'Cost':<6}")
             lines.append(f"  {'----':<8} {'-------':<10} {'----':<6}")
-            # One printed line per route, sorted by destination name.
+            # Har destination ko alphabetically sort kar ke ek row banao (None ki jagah '-', >=16 ki jagah 'INF')
             for dest, entry in sorted(self.table.items()):
-                # Show '-' when there is no next hop.
                 hop = entry.next_hop if entry.next_hop is not None else "-"
-                # Show the word INF for unreachable routes instead of the number 16.
                 cost = str(entry.cost) if entry.cost < INF else "INF"
                 lines.append(f"  {dest:<8} {hop:<10} {cost:<6}")
-            # Join all lines into one string separated by newlines.
             return "\n".join(lines)

@@ -1,52 +1,48 @@
 # ===========================================================================
-# MODULE PURPOSE (beginner explanation)
+# ROMAN URDU OVERVIEW (dv_routing/forwarding.py)
 # ---------------------------------------------------------------------------
-# Routing tables (see router.py) tell a router WHERE to send things. This file
-# is the part that actually SENDS user data using those tables. This is called
-# *forwarding*. Data travels one hop at a time: each router looks at the
-# packet's destination, consults its routing table, and hands the packet to
-# the next-hop neighbour. This repeats until the packet reaches its
-# destination or is dropped.
+# Router ka routing table (router.py mein) sirf yeh batata hai ke kisi
+# destination tak jaane ka shortest path (next_hop) kya hai. Is file ka kaam
+# *data forwarding* hai — yani actual user DATA packet ko routing table dekh
+# kar hop-by-hop aage bhejne ka faisla karna.
 #
-# Two reasons a packet can be dropped:
-#   * HOP LIMIT (like the TTL field in real IP packets): every router
-#     decrements a counter; if it reaches zero the packet is discarded. This
-#     protects the network from packets circling forever in a routing loop.
-#   * UNREACHABLE: the table has no usable route to the destination.
+# Har router par jab packet aata hai:
+#   1. Router apna naam `packet.hops` (path trace) mein likh leta hai.
+#   2. Agar yehi destination hai to packet DELIVERED ho jata hai.
+#   3. Hop Limit (bilkul IP ke TTL ki tarah) check aur decrement hota hai;
+#      agar 0 ho jaye to packet drop ho jata hai taake routing loop mein
+#      packet hamesha ghoomta na rahe.
+#   4. Routing table mein destination check hoti hai; agar route na ho ya
+#      cost >= INF (16) ho to DROPPED_UNREACHABLE, warna next_hop par FORWARD.
 # ===========================================================================
 """Application DATA packet forwarding engine for distance-vector routing (Requirement R9)."""
 
-# Makes type hints be treated as plain text (lets us use newer type syntax).
+# Modern type hints ko string ki tarah evaluate karne ke liye
 from __future__ import annotations
 
-# dataclass auto-generates __init__; field(default_factory=list) gives every packet its own list.
+# dataclass se DataPacket aur ForwardingResult classes easily banti hain; RouteEntry routing table ki row hai
 from dataclasses import dataclass, field
-# Type hints only (Dict, List, Optional = may be None).
 from typing import Dict, List, Optional
 
-# RouteEntry is one routing-table row (next hop + cost); we need it to read the table.
 from .router import RouteEntry
 
 
-# @dataclass: auto-create the constructor for the fields below.
+# DataPacket ek user message ko represent karta hai jo router-to-router hop-by-hop travel karta hai
 @dataclass
 class DataPacket:
     """Application DATA packet routed hop-by-hop across routers."""
 
-    # src: name of the router that originally sent the packet.
+    # src = bhejne wala router, dst = aakhri destination router, packet_id = unique tracking ID
     src: str
-    # dst: name of the router the packet is finally addressed to.
     dst: str
-    # packet_id: unique label so we can recognise this packet in logs.
     packet_id: str
-    # hop_limit: remaining number of hops allowed (like TTL in IP); prevents endless loops.
+    # hop_limit = baqi bache hue hops (IP TTL jaisa loop protection), payload = actual message text
     hop_limit: int
-    # payload: the actual message text being carried.
     payload: str
-    # hops: the list of routers the packet has visited so far (its path trace).
+    # hops list mein har us router ka naam add hota hai jahan se yeh packet guzarta hai
     hops: List[str] = field(default_factory=list)
 
-    # Convert the packet to a plain dictionary so it can be turned into JSON and sent over UDP.
+    # Packet ko plain dict mein convert karta hai taake JSON bana kar UDP socket par bheja ja sake
     def to_dict(self) -> dict:
         return {
             "src": self.src,
@@ -54,13 +50,12 @@ class DataPacket:
             "packet_id": self.packet_id,
             "hop_limit": self.hop_limit,
             "payload": self.payload,
-            # list(...) makes a copy so the dict does not share the original list.
+            # list(...) se copy banate hain taake original hops list accidently mutate na ho
             "hops": list(self.hops),
         }
 
-    # @classmethod: called on the class itself (DataPacket.from_dict(...)), not on an object.
+    # Network (UDP JSON) se aayi hui dict ko wapas DataPacket object mein rebuild karta hai
     @classmethod
-    # Opposite of to_dict: rebuild a DataPacket from a dictionary that arrived over the network.
     def from_dict(cls, data: dict) -> DataPacket:
         return cls(
             src=data["src"],
@@ -68,28 +63,26 @@ class DataPacket:
             packet_id=data["packet_id"],
             hop_limit=data["hop_limit"],
             payload=data["payload"],
-            # Older senders may not include 'hops'; .get() falls back to an empty list.
+            # Agar sender ne hops field na bheji ho to safe default khali list le lo
             hops=list(data.get("hops", [])),
         )
 
 
-# ForwardingResult bundles the decision made by a router for one packet.
+# ForwardingResult batata hai ke router ne packet ke saath kya faisla kiya (deliver, forward ya drop)
 @dataclass
 class ForwardingResult:
     """Outcome of forwarding a DataPacket at a specific router node."""
 
-    # status tells what happened: delivered here, to be forwarded on, or dropped (and why).
-    status: str  # "DELIVERED", "FORWARD", "DROPPED_HOP_LIMIT", "DROPPED_UNREACHABLE"
-    # The packet itself (with updated hops / hop_limit).
+    # status 4 values mein se ek hota hai: DELIVERED, FORWARD, DROPPED_HOP_LIMIT, ya DROPPED_UNREACHABLE
+    status: str
+    # Updated packet (jisme naya hop aur decremented hop_limit hoga) aur agla neighbor (next_hop)
     packet: DataPacket
-    # next_hop: neighbour to send it to (only meaningful when status is FORWARD).
     next_hop: Optional[str] = None
-    # reason: human-readable explanation for logs.
+    # reason logs aur UI mein dikhane ke liye human-readable explanation rakhta hai
     reason: str = ""
 
 
-# The forwarding function: decides what a router does with an arriving packet.
-# It only DECIDES; the caller does the real sending.
+# Yeh core forwarding engine hai: current router ka routing table dekh kar packet ka agla step decide karta hai
 def forward_data_packet(
     packet: DataPacket,
     current_router: str,
@@ -105,10 +98,10 @@ def forward_data_packet(
     5. Lookup dst in routing_table. If absent or unreachable -> DROPPED_UNREACHABLE.
     6. Return FORWARD with next_hop from routing entry.
     """
-    # Step 1: record that this router has handled the packet (builds the path trace).
+    # Step 1: Current router ko packet ke path trace (`hops`) mein record karo
     packet.hops.append(current_router)
 
-    # Step 2: are we the destination? Then the journey is over: DELIVERED.
+    # Step 2: Check karo kya packet apni final destination par pahunch gaya hai; agar haan to DELIVERED
     if current_router == packet.dst:
         return ForwardingResult(
             status="DELIVERED",
@@ -117,10 +110,9 @@ def forward_data_packet(
             reason=f"Delivered to destination {current_router}",
         )
 
-    # Step 3: hop-limit check. If this is the last allowed hop, we cannot forward further,
-    # so drop it. This is what stops a packet looping forever in a routing loop.
+    # Step 3: Hop limit (TTL) check — agar hop_limit <= 1 hai to aage forward nahi kar sakte (routing loop protection)
     if packet.hop_limit <= 1:
-        # Force the counter to exactly 0 to show it is used up.
+        # Counter ko 0 set karo aur packet ko DROPPED_HOP_LIMIT status ke saath drop kar do
         packet.hop_limit = 0
         return ForwardingResult(
             status="DROPPED_HOP_LIMIT",
@@ -129,12 +121,11 @@ def forward_data_packet(
             reason="Hop limit reached zero",
         )
 
-    # Step 4: use up one hop of the allowance before passing the packet on.
+    # Step 4: Forward karne se pehle hop_limit mein se 1 kam kar do
     packet.hop_limit -= 1
 
-    # Step 5: look up the destination in our routing table (None if it isn't listed).
+    # Step 5: Routing table mein destination dhoondo; agar entry na ho ya unreachable (cost >= INF) ho to drop karo
     entry = routing_table.get(packet.dst)
-    # No row, or the row says unreachable (cost >= INF): we have no route, so drop it.
     if entry is None or not entry.is_reachable():
         return ForwardingResult(
             status="DROPPED_UNREACHABLE",
@@ -143,7 +134,7 @@ def forward_data_packet(
             reason=f"Destination {packet.dst} is unreachable from {current_router}",
         )
 
-    # Step 6: a valid route exists; tell the caller to send the packet to entry.next_hop.
+    # Step 6: Valid shortest-path route mil gaya — caller ko batao ke packet `entry.next_hop` neighbor ko bheje
     return ForwardingResult(
         status="FORWARD",
         packet=packet,

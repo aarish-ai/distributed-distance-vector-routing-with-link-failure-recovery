@@ -1,41 +1,34 @@
 # ===========================================================================
-# MODULE PURPOSE (beginner explanation)
+# ROMAN URDU OVERVIEW (dv_routing/udp_transport.py)
 # ---------------------------------------------------------------------------
-# Real routers on different machines/processes talk by sending messages over
-# a network. This file wraps that communication in a simple class.
+# Distributed Distance-Vector routing mein alag-alag router processes ek
+# doosre se UDP (User Datagram Protocol) sockets ke zariye baat karte hain.
+# Real RIP protocol bhi UDP use karta hai kyunki UDP lightweight aur
+# connectionless hota hai — koi handshake nahi hota, aur routing updates
+# waise bhi baar-baar (periodically) bheje jaate hain.
 #
-# UDP (User Datagram Protocol) is a transport protocol that sends small
-# independent messages called *datagrams*. It is "connectionless": there is no
-# handshake, no guarantee of delivery, no ordering (unlike TCP). It is cheap
-# and simple, which suits routing protocols (RIP also uses UDP), because the
-# routers send updates repeatedly anyway, so a lost one is quickly replaced.
-#
-# A *socket* is the programming handle for a network endpoint. It is bound to
-# an (IP address, port) pair. The IP identifies the machine; the port
-# identifies the program on that machine.
-#
-# Messages are Python dictionaries turned into JSON text, then into bytes
-# (encoding), because the network only carries bytes.
+# Is file mein `UDPTransport` class hai jo:
+#   1. Ek IPv4 UDP socket ko `(host, port)` par bind karti hai.
+#   2. Background daemon thread mein incoming JSON datagrams sunti hai aur
+#      `on_message` callback ko deti hai (ADVERT, DATA, ya CONTROL messages).
+#   3. `send_json()` ke zariye Python dict ko UTF-8 JSON bytes bana kar
+#      neighbor ke `(dest_host, dest_port)` par bhejti hai.
 # ===========================================================================
 """UDP transport and wire protocol abstraction for distributed distance-vector routing."""
 
-# json: converts Python dictionaries to/from text for sending over the network.
+# json dict ko text mein badalne ke liye, socket OS networking ke liye, threading background listener ke liye
 import json
-# socket: Python's interface to the operating system's network sockets.
 import socket
-# threading: lets us listen for incoming messages in the background.
 import threading
-# Type hints only (Callable = a function that can be passed around).
 from typing import Callable, Tuple, Any, Dict, Optional
 
-# Message type labels (written in the JSON) so the receiver knows what kind of message it is:
-# ADVERT = a routing-table advertisement, DATA = user data being forwarded, CONTROL = management command.
+# Wire protocol ke 3 message types: ADVERT (DV table update), DATA (user packet), CONTROL (link fail/commands)
 MSG_TYPE_ADVERT = "ADVERT"
 MSG_TYPE_DATA = "DATA"
 MSG_TYPE_CONTROL = "CONTROL"
 
 
-# A small helper class that owns one UDP socket and a background listener thread.
+# Har router process apna ek UDPTransport banata hai jo packets bhejne aur background mein receive karne ka kaam karta hai
 class UDPTransport:
     """UDP datagram transport abstraction over IPv4.
     
@@ -43,159 +36,138 @@ class UDPTransport:
     daemon thread, and dispatches them to an on_message callback.
     """
 
+    # Transport ko host IP, port number aur message aane par chalne wale callback ke saath initialize karta hai
     def __init__(
         self,
         host: str,
         port: int,
         on_message: Callable[[dict, Tuple[str, int]], None],
     ) -> None:
-        # Save the IP address (host) and port number this transport will listen on.
         self.host = host
         self.port = port
-        # on_message is the function we call every time a valid message arrives.
         self.on_message = on_message
-        # _sock: the socket object (None until start() is called).
+        # _sock aur _thread start() hone par banenge; _running loop ko control karta hai; _lock thread-safety ke liye hai
         self._sock: Optional[socket.socket] = None
-        # _thread: the background thread that waits for incoming datagrams.
         self._thread: Optional[threading.Thread] = None
-        # _running: flag that tells the listener loop whether to keep going.
         self._running: bool = False
-        # Lock so start() and close() don't run at the same time from different threads.
         self._lock = threading.Lock()
 
-    # start(): open the socket and begin listening.
+    # UDP socket khol kar (host, port) par bind karta hai aur background listener thread start karta hai
     def start(self) -> None:
         """Binds the UDP socket with SO_REUSEADDR and starts the listener thread."""
-        # Hold the lock while changing state.
+        # Lock le kar check karo ke kahin transport pehle se chal to nahi raha
         with self._lock:
-            # If we are already running, do nothing (calling start twice is harmless).
             if self._running:
                 return
 
-            # Create a UDP socket: AF_INET = IPv4 addresses, SOCK_DGRAM = datagram (UDP) type.
+            # IPv4 (AF_INET) aur UDP datagram (SOCK_DGRAM) socket banao
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            # On Windows, EXCLUSIVEADDRUSE stops another program from stealing our port.
+            # Windows par SO_EXCLUSIVEADDRUSE lagao taake koi aur program hamara port na chura sake
             if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-            # On other systems, REUSEADDR lets us re-bind quickly after a restart.
+            # Linux/macOS par SO_REUSEADDR lagao taake restart par port jaldi dobara bind ho sake
             else:
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 
-            # Windows quirk: if we send to a closed port, Windows raises a 'connection reset' error on
-            # our NEXT receive. This option turns that off since UDP has no real connection.
-            # Suppress WSAECONNRESET on Windows when remote port is unreachable
+            # Windows mein closed UDP port par bhejne se agle recv par WSAECONNRESET aata hai; usay off kar rahe hain
             if hasattr(socket, "SIO_UDP_CONNRESET"):
                 try:
                     sock.ioctl(socket.SIO_UDP_CONNRESET, False)
                 except Exception:
                     pass
 
-            # bind: claim the (host, port) so the OS delivers datagrams addressed there to this socket.
+            # Socket ko (host, port) par bind karo; agar port 0 diya ho to OS ka assign kiya hua asli port save kar lo
             sock.bind((self.host, self.port))
-            # Capture actual port bound (in case port 0 was passed)
-            # Port 0 means 'OS, choose any free port'; getsockname() tells us which one was chosen.
             self.port = sock.getsockname()[1]
-            # Timeout of 0.5 s so recvfrom doesn't block forever; the loop can then notice close() was called.
+            # 0.5s timeout lagate hain taake recvfrom hamesha block na rahe aur close() par thread jaldi band ho sake
             sock.settimeout(0.5)
 
-            # Save the socket.
+            # Socket save karo, running flag True karo, aur daemon listener thread background mein chala do
             self._sock = sock
-            # Mark as running before starting the thread (the thread checks this flag).
             self._running = True
-            # Create the listener thread. daemon=True means it won't keep the program alive at exit.
             self._thread = threading.Thread(
                 target=self._listen_loop,
                 daemon=True,
                 name=f"UDPTransport-{self.host}:{self.port}",
             )
-            # Start the thread; _listen_loop now runs in the background.
             self._thread.start()
 
+    # Background thread ka main loop: lagataar UDP datagrams receive kar ke JSON parse karta hai
     def _listen_loop(self) -> None:
         """Background thread loop receiving UDP datagrams and dispatching parsed JSON."""
-        # Keep looping until close() sets _running to False.
+        # Jab tak close() _running ko False na kar de, packets sunte raho
         while self._running:
             try:
-                # Take a local reference to the socket (it might be set to None by close()).
+                # Socket ka local reference lo; agar close() ne None kar diya hai to loop khatam karo
                 sock = self._sock
-                # Socket gone: stop listening.
                 if sock is None:
                     break
 
-                # recvfrom blocks until a datagram arrives (or the timeout expires). It returns the bytes
-                # and the sender's address (ip, port). 65535 is the maximum size of a UDP datagram.
+                # Max UDP size (65535 bytes) tak datagram receive karo; timeout ya reset error par bas agla wait karo
                 try:
                     data, addr = sock.recvfrom(65535)
-                # Timeout: no data arrived; just loop and try again.
                 except socket.timeout:
                     continue
-                # A previous send hit a closed port; ignore it and keep listening.
                 except (ConnectionResetError, ConnectionRefusedError):
                     continue
-                # Any other OS error (e.g. socket closed): leave the loop.
+                # Agar socket band ho gaya ya OS error aaya to listener loop se bahar nikal jao
                 except OSError:
-                    # Socket closed or invalid file descriptor
                     break
 
+                # Received raw bytes ko UTF-8 text aur phir Python dict (JSON) mein decode karo; ghalat packet drop karo
                 try:
-                    # Convert received bytes -> text -> Python dictionary (JSON decoding).
                     payload = json.loads(data.decode("utf-8"))
                 except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
-                    # Malformed or non-JSON datagram; drop gracefully
                     continue
 
+                # Decoded message aur sender address (ip, port) ko router ke callback ko de do
                 try:
-                    # Hand the message and the sender's address to the user's callback function.
                     self.on_message(payload, addr)
                 except Exception:
-                    # Suppress callback exceptions to preserve listener thread stability
+                    # Callback ke error se listener thread crash nahi hona chahiye, isliye safely ignore karo
                     pass
 
-            # Last-resort catch: stop the thread rather than crashing the program.
+            # Kisi bhi unexpected error par thread safely exit ho jaye
             except Exception:
                 break
 
+    # Kisi neighbor ya router ko Python dict JSON bana kar UDP datagram ke zariye bhejta hai
     def send_json(self, dest_host: str, dest_port: int, payload: dict) -> None:
-        # Convert dictionary -> JSON text -> bytes, because only bytes can be sent over a socket.
+        # Dict ko JSON string aur phir UTF-8 bytes mein convert karo kyunki socket sirf bytes bhejta hai
         """Encodes payload as UTF-8 JSON bytes and transmits to (dest_host, dest_port)."""
         data = json.dumps(payload).encode("utf-8")
-        # Local copy of the socket for safe use.
+        # Check karo ke socket active hai; band transport par send karne ki koshish par error do
         sock = self._sock
-        # Can't send if we have not started or have already closed.
         if sock is None or not self._running:
             raise RuntimeError("Cannot send_json: UDPTransport is not running")
-        # sendto: transmit one datagram to the given (IP, port). No connection and no delivery guarantee.
+        # UDP sendto se datagram seedha (dest_host, dest_port) par fire karo (connectionless)
         try:
             sock.sendto(data, (dest_host, dest_port))
         except OSError:
-            # If we are shutting down, a send failure is expected: ignore it.
+            # Agar shutdown chal raha hai to send failure expected hai, warna error upar raise karo
             if not self._running:
                 return
-            # Otherwise it's a real error: pass it on to the caller.
             raise
 
-    # close(): stop listening and free resources.
+    # Listener thread ko rokta hai aur UDP socket band kar ke OS port free karta hai
     def close(self) -> None:
         """Stops the listener loop, closes the socket, and joins the listener thread."""
-        # Hold the lock so we don't race with start().
+        # Lock le kar _running=False karo aur socket reference safely nikal kar clear kar do
         with self._lock:
-            # Already stopped: nothing to do.
             if not self._running and self._sock is None:
                 return
-            # Tell the listener loop to stop.
             self._running = False
-            # Grab the socket, then clear the field so no one else uses it.
             sock = self._sock
             self._sock = None
 
-        # Close the socket outside the lock (releases the port).
+        # Lock ke bahar socket close karo taake bound port foran free ho jaye
         if sock is not None:
             try:
                 sock.close()
             except Exception:
                 pass
 
-        # Wait (up to 2 s) for the listener thread to finish, unless we ARE that thread (can't join itself).
+        # Background thread ke band hone ka max 2 seconds wait karo (agar khud wohi thread na ho)
         if self._thread is not None and self._thread.is_alive():
             if threading.current_thread() != self._thread:
                 self._thread.join(timeout=2.0)

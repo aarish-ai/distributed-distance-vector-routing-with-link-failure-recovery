@@ -237,3 +237,141 @@ def test_external_udp_routers_observed_over_default_startup():
         server._net = orig_net
         server._manual_sim_mode = orig_manual
 
+
+def test_api_demo_cti_without_fix_escalates_step_by_step():
+    """Count-to-infinity demo without fix must deterministically log intermediate costs up to INF."""
+    with TestClient(app) as client:
+        res = client.post(
+            "/api/demo/count-to-infinity",
+            json={"with_fix": False, "step_delay": 0.0},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["ok"] is True
+        assert body["with_fix"] is False
+
+        deadline = time.time() + 3.0
+        state = None
+        while time.time() < deadline:
+            state = client.get("/api/state").json()
+            routers = state.get("routers", {})
+            if (
+                routers.get("A", {}).get("C", {}).get("cost") == "INF"
+                and routers.get("B", {}).get("C", {}).get("cost") == "INF"
+            ):
+                break
+            time.sleep(0.02)
+
+        assert state is not None
+        assert state["routers"]["A"]["C"]["cost"] == "INF"
+        assert state["routers"]["B"]["C"]["cost"] == "INF"
+
+        messages = [e["message"] for e in state.get("events", [])]
+        assert any("B→C=3" in m for m in messages), f"Expected B→C=3 in events: {messages}"
+        assert any("A→C=4" in m for m in messages), f"Expected A→C=4 in events: {messages}"
+
+
+def test_api_demo_cti_with_poison_reverse_stops_without_escalation():
+    """Count-to-infinity demo with poison reverse must reach INF immediately with no cost climbing."""
+    with TestClient(app) as client:
+        res = client.post(
+            "/api/demo/count-to-infinity",
+            json={"with_fix": True, "step_delay": 0.0},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["ok"] is True
+        assert body["with_fix"] is True
+
+        deadline = time.time() + 3.0
+        state = None
+        while time.time() < deadline:
+            state = client.get("/api/state").json()
+            routers = state.get("routers", {})
+            if (
+                routers.get("A", {}).get("C", {}).get("cost") == "INF"
+                and routers.get("B", {}).get("C", {}).get("cost") == "INF"
+            ):
+                break
+            time.sleep(0.02)
+
+        assert state is not None
+        assert state["routers"]["A"]["C"]["cost"] == "INF"
+        assert state["routers"]["B"]["C"]["cost"] == "INF"
+
+        messages = [e["message"] for e in state.get("events", [])]
+        assert not any("B→C=3" in m for m in messages), f"Unexpected loop climb with PR: {messages}"
+
+
+def test_api_cost_updates_link_cost_without_modifying_file():
+    """POST /api/cost updates runtime link cost in simulator and rejects invalid costs."""
+    topo_path = Path(__file__).resolve().parent.parent / "topologies" / "default.txt"
+    original_text = topo_path.read_text(encoding="utf-8")
+    with TestClient(app) as client:
+        client.post("/api/load", json={"topology": "default"})
+        bad = client.post("/api/cost", json={"a": "B", "b": "C", "cost": 0})
+        assert bad.status_code == 400
+
+        res = client.post("/api/cost", json={"a": "B", "b": "C", "cost": 5})
+        assert res.status_code == 200
+        assert res.json()["ok"] is True
+
+        time.sleep(0.5)
+        state = client.get("/api/state").json()
+        bc = [l for l in state["links"] if {l["a"], l["b"]} == {"B", "C"}]
+        assert bc and bc[0]["cost"] == 5
+        assert state["routers"]["A"]["C"]["cost"] == 6
+    assert topo_path.read_text(encoding="utf-8") == original_text
+
+
+def test_api_path_and_send_data_in_simulator():
+    """POST /api/path traces hop-by-hop and POST /api/send forwards DATA via forward_data_packet."""
+    with TestClient(app) as client:
+        client.post("/api/load", json={"topology": "default"})
+        time.sleep(0.6)
+
+        p = client.post("/api/path", json={"src": "A", "dst": "D"})
+        assert p.status_code == 200
+        pbody = p.json()
+        assert pbody["ok"] is True
+        assert pbody["reachable"] is True
+        assert pbody["hops"][0] == "A" and pbody["hops"][-1] == "D"
+        assert pbody["cost"] == 4
+
+        s = client.post("/api/send", json={"src": "A", "dst": "D", "payload": "Viva Hello"})
+        assert s.status_code == 200
+        sbody = s.json()
+        assert sbody["ok"] is True
+        assert sbody["status"] == "DELIVERED"
+        assert sbody["hops"][0] == "A" and sbody["hops"][-1] == "D"
+
+
+def test_silence_mode_delays_invalidation_and_emits_alert():
+    """When silence_mode is ON, /api/fail counts down and emits a silence_alerts entry at timeout."""
+    with TestClient(app) as client:
+        client.post("/api/load", json={"topology": "default"})
+        time.sleep(0.5)
+        cfg = client.post("/api/config", json={"silence_mode": True, "silence_timeout": 0.25})
+        assert cfg.status_code == 200
+        assert cfg.json()["state"]["silence_mode"] is True
+
+        res = client.post("/api/fail", json={"a": "A", "b": "B"})
+        assert res.status_code == 200
+        st_during = client.get("/api/state").json()
+        assert any({x["a"], x["b"]} == {"A", "B"} for x in st_during["silence_pending"])
+
+        deadline = time.time() + 2.0
+        st_after = None
+        while time.time() < deadline:
+            st_after = client.get("/api/state").json()
+            if st_after.get("silence_alerts"):
+                break
+            time.sleep(0.05)
+
+        assert st_after is not None
+        assert any({x["a"], x["b"]} == {"A", "B"} for x in st_after["silence_alerts"])
+        ab = [l for l in st_after["links"] if {l["a"], l["b"]} == {"A", "B"}]
+        assert ab and ab[0]["up"] is False
+        # Reset silence_mode so later tests see default behavior
+        client.post("/api/config", json={"silence_mode": False, "silence_timeout": 6.0})
+

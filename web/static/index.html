@@ -19,6 +19,7 @@
       <p class="tagline">Live topology · Bellman-Ford updates · link failure recovery</p>
     </div>
     <div class="meta" id="meta">
+      <button class="pill pill-btn" id="btn-heartbeats" type="button" aria-pressed="false">Heartbeats: OFF</button>
       <span class="pill" id="conn-pill">Connecting…</span>
       <span class="pill muted" id="msg-pill">msgs —</span>
     </div>
@@ -29,6 +30,10 @@
       <div class="panel-head">
         <h2>Topology</h2>
         <p id="graph-hint">Click a link to fail or restore it.</p>
+      </div>
+      <div class="silence-banner" id="silence-banner" hidden>
+        <span id="silence-banner-text"></span>
+        <button class="banner-close" id="btn-dismiss-silence" type="button" aria-label="Dismiss">×</button>
       </div>
       <div class="graph-wrap" id="graph-wrap">
         <svg id="graph" viewBox="0 0 640 420" role="img" aria-label="Network topology graph"></svg>
@@ -55,6 +60,7 @@
             <option value="default">Default 6-router mesh</option>
             <option value="count_to_infinity">Count-to-infinity (A–B–C)</option>
             <option value="triangle">Small triangle</option>
+            <option value="asymmetric">Asymmetric multi-link (A–B–C–D)</option>
           </select>
         </label>
         <button class="btn primary" id="btn-load">Load topology</button>
@@ -67,6 +73,10 @@
           <label class="toggle">
             <input type="checkbox" id="chk-pr" />
             <span>Poison reverse</span>
+          </label>
+          <label class="toggle">
+            <input type="checkbox" id="chk-silence" />
+            <span>Silence detection (6s)</span>
           </label>
         </div>
 
@@ -86,6 +96,35 @@
 
         <p class="hint" id="action-hint"></p>
         <p class="error" id="action-error" hidden></p>
+      </section>
+
+      <section class="panel costs-panel">
+        <div class="panel-head">
+          <h2>Costs</h2>
+          <p>Live in-memory only</p>
+        </div>
+        <div id="costs-list" class="costs-list">
+          <p class="muted">Loading links…</p>
+        </div>
+      </section>
+
+      <section class="panel data-panel">
+        <div class="panel-head">
+          <h2>Send DATA / Show Path</h2>
+        </div>
+        <div class="data-row">
+          <label class="field"><span>Src</span><select id="data-src"></select></label>
+          <label class="field"><span>Dst</span><select id="data-dst"></select></label>
+        </div>
+        <label class="field">
+          <span>Payload</span>
+          <input type="text" id="data-payload" value="Hello Viva" />
+        </label>
+        <div class="btn-row">
+          <button class="btn" id="btn-show-path" type="button">Show Path</button>
+          <button class="btn primary" id="btn-send-data" type="button">Send DATA</button>
+        </div>
+        <p class="hint data-result" id="data-result"></p>
       </section>
 
       <section class="panel log-panel">

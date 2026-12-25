@@ -123,7 +123,7 @@ html, body {
   margin: 0 auto;
 }
 
-.graph-panel { grid-area: graph; animation: rise 0.8s 0.05s ease both; }
+.graph-panel { grid-area: graph; align-self: start; animation: rise 0.8s 0.05s ease both; }
 .side { grid-area: side; display: flex; flex-direction: column; gap: 1rem; animation: rise 0.85s 0.1s ease both; }
 .tables-panel { grid-area: tables; animation: rise 0.9s 0.15s ease both; }
 
@@ -197,7 +197,12 @@ html, body {
 .link-label {
   font-family: var(--font-mono);
   font-size: 11px;
+  font-weight: 600;
   fill: var(--ink-soft);
+  paint-order: stroke;
+  stroke: rgba(255, 255, 255, 0.92);
+  stroke-width: 4px;
+  stroke-linejoin: round;
   pointer-events: none;
 }
 
@@ -410,4 +415,150 @@ html, body {
   }
   .top { padding: 1rem 0.85rem 0.4rem; flex-direction: column; align-items: flex-start; }
   .graph-wrap { min-height: 280px; }
+}
+
+/* Heartbeats toggle button (top-right header) */
+.pill-btn {
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: rgba(20, 32, 43, 0.06);
+  color: var(--ink-soft);
+  border: 1px solid var(--panel-border);
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.pill-btn:hover {
+  border-color: var(--teal);
+  color: var(--teal-deep);
+}
+.pill-btn.active {
+  background: var(--teal);
+  color: #fff;
+  border-color: var(--teal-deep);
+  box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.2);
+}
+
+/* Silence-timeout popup banner */
+.silence-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin-bottom: 0.65rem;
+  padding: 0.55rem 0.8rem;
+  border-radius: 10px;
+  background: #fef3c7;
+  border: 1px solid #d97706;
+  color: #92400e;
+  font-size: 0.84rem;
+  font-weight: 500;
+}
+.silence-banner[hidden] {
+  display: none !important;
+}
+.banner-close {
+  border: none;
+  background: transparent;
+  color: #92400e;
+  font-size: 1.15rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 0.2rem;
+}
+
+/* Silenced link/node yellow highlight & path highlight */
+.link-line.silenced {
+  stroke: #eab308;
+  stroke-width: 4.5;
+  stroke-dasharray: 8 5;
+  animation: silence-pulse 1s ease-in-out infinite;
+}
+.node-circle.silenced {
+  stroke: #ca8a04;
+  stroke-width: 3.5;
+  filter: drop-shadow(0 0 8px rgba(234, 179, 8, 0.75));
+}
+.link-line.path-highlight {
+  stroke: #16a34a;
+  stroke-width: 5.5;
+  filter: drop-shadow(0 0 5px rgba(22, 163, 74, 0.5));
+}
+@keyframes silence-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+/* Animated pulse dots for Periodic Heartbeats, Triggered updates, and DATA packets */
+.pulse-dot {
+  pointer-events: none;
+}
+.pulse-dot.periodic {
+  fill: #0d9488;
+  stroke: #ffffff;
+  stroke-width: 1.5;
+  filter: drop-shadow(0 0 4px rgba(13, 148, 136, 0.8));
+}
+.pulse-dot.triggered {
+  fill: #f97316;
+  stroke: #ffffff;
+  stroke-width: 1.5;
+  filter: drop-shadow(0 0 6px rgba(249, 115, 22, 0.95));
+}
+.pulse-dot.data-pkt {
+  fill: #7c3aed;
+  stroke: #ffffff;
+  stroke-width: 2;
+  filter: drop-shadow(0 0 8px rgba(124, 58, 237, 0.95));
+}
+
+/* Right-panel live Costs editor */
+.costs-list {
+  display: grid;
+  gap: 0.35rem;
+  max-height: 200px;
+  overflow: auto;
+}
+.cost-row {
+  display: grid;
+  grid-template-columns: 1fr 64px 56px;
+  align-items: center;
+  gap: 0.4rem;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+}
+.cost-input {
+  width: 100%;
+  padding: 0.3rem 0.4rem;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  background: #fff;
+  color: var(--ink);
+}
+.cost-btn {
+  margin: 0;
+  padding: 0.3rem 0.45rem;
+  font-size: 0.78rem;
+}
+
+/* Right-panel Send DATA / Show Path */
+.data-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+}
+.field input[type="text"] {
+  font: inherit;
+  color: var(--ink);
+  padding: 0.45rem 0.6rem;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: #fff;
+}
+.data-result {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  word-break: break-word;
 }
